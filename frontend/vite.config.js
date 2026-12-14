@@ -14,7 +14,6 @@ export default defineConfig({
   },
   server: {
     port: 3000,
-    host: true,
     open: true,  // Automatically open browser
     strictPort: true,  // Fail if port is already in use instead of port hopping
     proxy: {
