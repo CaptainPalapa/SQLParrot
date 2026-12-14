@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Vite bumped to 7.3.8 for CVE-2026-140097**, an actively exploited bug that lets anyone who can reach a Vite dev server read files or run code on the machine. The frontend dev server also stops listening on every network address (`host: true` removed), so `npm run dev` is reachable from this machine only. Docker and Tauri builds never ran the dev server and are unaffected.
+
 ## [1.10.2] - 2026-09-07
 *Verify no longer deletes anything on its own*
 
