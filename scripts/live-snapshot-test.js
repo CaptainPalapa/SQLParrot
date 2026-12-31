@@ -1,12 +1,12 @@
 // ABOUTME: Runs snapshot and rollback against a real SQL Server, on throwaway databases only
 // ABOUTME: Usage: SQL_SERVER, SQL_PORT, SQL_USERNAME, SQL_PASSWORD, SNAPSHOT_PATH, then `npm run test:live`
 
-// Kept out of Jest on purpose: it needs a live server. It creates two databases
+// Kept out of Jest on purpose: it needs a live server. It creates three databases
 // named sptest_<random>_*, starts the backend with its own empty metadata store,
 // and drops everything it created at the end. It never calls the verify or cleanup
 // endpoints, because those act on every snapshot on the server.
 
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -14,7 +14,7 @@ const path = require('path');
 const sql = require('mssql');
 
 const tag = crypto.randomBytes(4).toString('hex');
-const DATABASES = [`sptest_${tag}_a`, `sptest_${tag}_b`];
+const DATABASES = [`sptest_${tag}_a`, `sptest_${tag}_b`, `sptest_${tag}_c`];
 const API_PORT = process.env.LIVE_TEST_API_PORT || '3999';
 const API = `http://127.0.0.1:${API_PORT}`;
 const SNAPSHOT_PATH = process.env.SNAPSHOT_PATH || '/var/opt/mssql/snapshots';
@@ -35,17 +35,111 @@ function check(label, actual, expected) {
   if (!ok) throw new Error(`Check failed: ${label}`);
 }
 
-async function api(method, route, body) {
+let personHeaders = {};
+
+async function send(method, route, body, headers) {
   const response = await fetch(API + route, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: body && JSON.stringify(body),
   });
-  const json = await response.json();
+  return { response, json: await response.json() };
+}
+
+async function api(method, route, body) {
+  const { response, json } = await send(method, route, body, personHeaders);
   if (!response.ok || json.success === false) {
     throw new Error(`${method} ${route} returned ${response.status}: ${JSON.stringify(json)}`);
   }
   return json;
+}
+
+// The list VSR-GO's test runner needs, done with an access key and the command line tool
+async function checkAccessKeys({ group, query, values, setValue, all, mine }) {
+  const usable = () => query(`
+    SELECT COUNT(*) AS n FROM sys.databases
+    WHERE name IN ('${DATABASES.join("','")}') AND state_desc = 'ONLINE' AND user_access_desc = 'MULTI_USER'`);
+  const outside = `sptest_${tag}_outside`;
+  await query(`CREATE DATABASE [${outside}]`);
+
+  const password = crypto.randomBytes(12).toString('hex');
+  await api('POST', '/api/auth/set-password', { password, confirm: password });
+  personHeaders = { 'X-Session-Token': (await api('POST', '/api/auth/check-password', { password })).data.sessionToken };
+  const privateGroup = (await api('POST', '/api/groups', { name: `sptest${tag}private`, databases: [outside] })).data;
+  const { key } = (await api('POST', '/api/access-keys', { name: 'live-test', groupIds: [group.id] })).data;
+  const asKey = (method, route, body) => send(method, route, body, { Authorization: `Bearer ${key}` });
+  const cli = (...args) => new Promise((resolve) => {
+    execFile(process.execPath, [path.join(__dirname, '..', 'cli', 'sqlparrot.js'), ...args, '--json'],
+      { env: { ...process.env, SQLPARROT_URL: API, SQLPARROT_KEY: key } },
+      (error, stdout) => resolve({ code: error ? error.code : 0, out: JSON.parse(stdout) }));
+  });
+
+  await setValue('start');
+  check('key: snapshot three databases', (await cli('snapshot', group.name, 'start')).code, 0);
+  const status = (await cli('status', group.name)).out;
+  check('key: the group is ready', [status.state, status.snapshot.name], ['ready', 'start']);
+  for (const round of [1, 2]) {
+    await setValue(`changed ${round}`);
+    check(`key: restore ${round} from the same snapshot`, (await cli('rollback', group.name)).code, 0);
+    check(`key: restore ${round} brings the data back`, await values(), all('start'));
+  }
+
+  // A program that reconnects the moment it is cut off, as a web app's pool does
+  let hammering = true;
+  let connections = 0;
+  const hammer = Array.from({ length: 4 }, async () => {
+    while (hammering) {
+      try {
+        const pool = await new sql.ConnectionPool({ ...connection, database: DATABASES[0], pool: { max: 1 } }).connect();
+        pool.on('error', () => {});
+        connections++;
+        while (hammering) await pool.request().query('SELECT COUNT(*) FROM dbo.items');
+        await pool.close();
+      } catch (error) {
+        await wait(5);
+      }
+    }
+  });
+  while (connections < 4) await wait(20);
+  await setValue('changed 3');
+  const busyRestore = await cli('rollback', group.name);
+  hammering = false;
+  await Promise.all(hammer);
+  check('key: restore while another program keeps reconnecting', [busyRestore.code, busyRestore.out.error], [0, undefined]);
+  check('key: its data is back too', await values(), all('start'));
+  check('key: every database is open again', (await usable())[0].n, 3);
+
+  const { snapshot } = status;
+  const both = await Promise.all([1, 2].map(() => asKey('POST', `/api/snapshots/${snapshot.id}/rollback`)));
+  check('key: of two requests at once, one runs and one is told it is busy',
+    both.map(({ response, json }) => [response.status, json.busy ?? false]).sort(), [[200, false], [409, true]]);
+
+  const refused = await asKey('POST', `/api/groups/${privateGroup.id}/snapshots`, { snapshotName: 'no' });
+  check('key: a database outside its groups is refused', refused.response.status, 403);
+  check('key: and got no snapshot', await mine(), 3);
+
+  // SQL Server refuses to restore a database that is offline
+  const failing = DATABASES[1];
+  await setValue('changed 4');
+  await query(`ALTER DATABASE [${failing}] SET OFFLINE WITH ROLLBACK IMMEDIATE`);
+  const partial = await cli('rollback', group.name);
+  console.log(`      it said: ${partial.out.error}`);
+  check('key: a failed database gives exit code 3 and is named', [partial.code, partial.out.error.includes(failing)], [3, true]);
+  await query(`ALTER DATABASE [${failing}] SET ONLINE`);
+  check('key: the others were restored', await values(), DATABASES.map((d) => Array(2).fill(d === failing ? 'changed 4' : 'start')));
+  check('key: no database was left locked', (await usable())[0].n, 3);
+  const failed = (await cli('status', group.name)).out;
+  console.log(`      status says: ${failed.lastError}`);
+  check('key: the group stays marked failed', failed.state, 'failed');
+  check('key: running it again works', (await cli('rollback', group.name)).code, 0);
+  check('key: and everything is back', await values(), all('start'));
+  check('key: the group is ready again', (await cli('status', group.name)).out.state, 'ready');
+
+  await api('DELETE', `/api/groups/${privateGroup.id}`);
+  const halfGroup = (await api('POST', '/api/groups', { name: `sptest${tag}half`, databases: [outside, `sptest_${tag}_missing`] })).data;
+  const before = await mine();
+  const { response } = await send('POST', `/api/groups/${halfGroup.id}/snapshots`, { snapshotName: 'half' }, personHeaders);
+  check('a group with one bad database keeps no snapshot at all', [response.status, await mine()], [400, before]);
 }
 
 async function main() {
@@ -66,6 +160,7 @@ async function main() {
     }
     return result;
   };
+  const all = (value) => DATABASES.map(() => [value, value]);
   const setValue = async (value) => {
     for (const db of DATABASES) await query(`UPDATE [${db}].dbo.items SET value = '${value}'`);
   };
@@ -123,10 +218,10 @@ async function main() {
       SELECT name FROM sys.databases WHERE source_database_id IS NOT NULL AND name LIKE '%sptest[_]${tag}%'`)).length;
 
     const first = await snap('first');
-    check('first snapshot covers both databases', await mine(), 2);
+    check('first snapshot covers every database', await mine(), 3);
     await setValue('second');
     await snap('second');
-    check('second snapshot adds two more', await mine(), 4);
+    check('second snapshot adds three more', await mine(), 6);
     await setValue('unwanted');
 
     // An open session on the database must not block the rollback.
@@ -136,16 +231,18 @@ async function main() {
 
     await api('POST', `/api/snapshots/${first.id}/rollback`);
     await busy.close().catch(() => {});
-    check('rollback restores both databases', await values(), [['original', 'original'], ['original', 'original']]);
+    check('rollback restores every database', await values(), all('original'));
     const states = await query(`
       SELECT state_desc, user_access_desc FROM sys.databases WHERE name IN ('${DATABASES.join("','")}')`);
-    check('both databases are online and open to all users', states,
+    check('every database is online and open to all users', states,
       DATABASES.map(() => ({ state_desc: 'ONLINE', user_access_desc: 'MULTI_USER' })));
 
     const left = (await api('GET', `/api/groups/${group.id}/snapshots`));
     const list = Array.isArray(left) ? left : left.data?.snapshots || left.data || left.snapshots || [];
     for (const s of list) await api('DELETE', `/api/snapshots/${s.id}`);
     check('deleting the remaining snapshots leaves none', await mine(), 0);
+
+    await checkAccessKeys({ group, query, values, setValue, all, mine });
   } finally {
     if (backend && backend.exitCode === null) {
       backend.kill();

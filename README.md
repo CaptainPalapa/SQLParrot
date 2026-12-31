@@ -33,6 +33,7 @@ A beautiful, modern tool for managing SQL Server database snapshots with a stunn
 - **Database Categorization**: Automatically categorizes databases (Global, User, Data Warehouse)
 - **Multi-file Snapshot Support**: Handles databases with multiple data files
 - **User Attribution**: Operation history with user tracking
+- **AI and Script Access**: Let an AI agent or test script manage snapshots in groups you choose ([guide](docs/AI_ACCESS.md))
 - **Fail-Fast Validation**: Application validates SQL Server connection and permissions on startup
 - **Responsive Design**: Beautiful UI that works on all devices
 
@@ -183,11 +184,16 @@ SQLParrot/
 ├── backend/                 # Node.js backend
 │   ├── server.js          # Express server
 │   ├── utils/
-│   │   └── metadataStorageSqlite.js
+│   │   ├── accessKeys.js
+│   │   ├── metadataStorageSqlite.js
+│   │   └── snapshotOperations.js
 │   └── package.json
 ├── docs/                    # Documentation
 │   ├── screenshots/        # App screenshots for README
+│   ├── AI_ACCESS.md        # Snapshots for AI agents and test scripts
 │   └── SNAPSHOT_BEHAVIOR.md # Snapshot technical details
+├── cli/
+│   └── sqlparrot.js        # Command line tool for agents and scripts
 ├── docker-compose.example.yml
 └── README.md
 ```
@@ -220,6 +226,10 @@ npm run dev:backend
 | DELETE | `/api/groups/:id` | Delete group |
 | GET | `/api/groups/:id/snapshots` | Get snapshots for group |
 | POST | `/api/groups/:id/snapshots` | Create snapshots for group |
+| GET | `/api/groups/:id/status` | Is the group ready, busy or failed? |
+| GET | `/api/access-keys` | List access keys |
+| POST | `/api/access-keys` | Create an access key |
+| DELETE | `/api/access-keys/:id` | Revoke an access key |
 | GET | `/api/settings` | Get settings |
 | PUT | `/api/settings` | Update settings |
 | POST | `/api/test-connection` | Test SQL Server connection |

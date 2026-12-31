@@ -123,7 +123,9 @@ export async function apiCall(endpoint, options = {}) {
     } catch {
       errorData = { error: `HTTP ${response.status}: ${response.statusText}` };
     }
+    // Keep the details, such as which databases failed or which snapshots are in the way
     return {
+      ...errorData,
       success: false,
       error: errorData.error || errorData.messages?.error?.[0] || `HTTP ${response.status}`,
       messages: errorData.messages || { error: [errorData.error || `HTTP ${response.status}`], warning: [], info: [], success: [] },

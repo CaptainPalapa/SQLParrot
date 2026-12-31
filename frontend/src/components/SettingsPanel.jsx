@@ -6,6 +6,7 @@ import { useNotification } from '../hooks/useNotification';
 import { api } from '../api';
 import { usePassword } from '../contexts/PasswordContext';
 import PasswordManagementModal from './PasswordManagementModal';
+import AccessKeysPanel from './AccessKeysPanel';
 
 const SettingsPanel = () => {
   const [settings, setSettings] = useState({
@@ -233,6 +234,8 @@ const SettingsPanel = () => {
           )}
         </div>
       </div>
+
+      <AccessKeysPanel />
 
       {/* Preferences */}
       <div className="card p-6">

@@ -7,14 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Switching the active connection now takes effect right away.** Snapshot work kept going to the previously active SQL Server until SQL Parrot was restarted. It now always goes to the server the group belongs to.
+- **A failed Discard Changes no longer leaves a database locked to one user.** It is always reopened, and SQL Parrot checks that every database is usable before reporting success.
+- **Slow restores are no longer abandoned after 15 seconds.** The limit is 30 minutes, set by `SNAPSHOT_TIMEOUT_SECONDS`.
+- **Discard Changes checks everything it can before touching a database**, and says which databases were restored if one fails. It also works after a group has been renamed.
+- **Taking a snapshot is all or nothing.** If one database in the group fails, the others' snapshots are removed.
+- **Two operations on the same database can no longer overlap.** The second is told it is busy.
+- **A snapshot that could not be removed stays listed** instead of being forgotten and blocking later restores.
+
 ### Removed
 - **The Windows desktop app.** SQL Parrot is now the web version only, run with Docker or npm. Releases no longer include installers; the last one with them is 1.10.2 (#121).
 
 ### Security
+- **The password check now covers every way of writing an API address.** Some requests could get past it. Update if you rely on the password.
+- **`env.example` said saved SQL Server passwords are encrypted. They are not.** It now says so. Keep the data folder private.
 - **Vite bumped to 7.3.8 for CVE-2026-140097**, an actively exploited bug that lets anyone who can reach a Vite dev server read files or run code on the machine. The frontend dev server also stops listening on every network address (`host: true` removed), so `npm run dev` is reachable from this machine only. Docker builds never ran the dev server and are unaffected.
 - **Dependencies refreshed across the root, backend and frontend.** This clears every known npm advisory, including `proxy-addr`, `body-parser`, `path-to-regexp` and `tedious` in the backend, which ship in the Docker image. Vitest moves to 4 and concurrently to 10; everything else stays within its major version.
 
 ### Added
+- **Access for AI agents and test scripts.** A person creates a key in Settings and chooses its groups; the key can then take, restore and remove snapshots in those groups and nothing else. Use it over HTTP or with the new command line tool, `cli/sqlparrot.js`. See `docs/AI_ACCESS.md`.
+- **Group status** (`GET /api/groups/:id/status`): ready, busy or failed, with the newest snapshot and the last error.
 - **A live test for snapshot and rollback** (`npm run test:live`). It runs against a real SQL Server on throwaway databases and stays out of the normal test suite.
 
 ## [1.10.2] - 2026-09-07

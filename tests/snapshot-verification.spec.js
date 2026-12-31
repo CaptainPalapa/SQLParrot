@@ -32,7 +32,10 @@ const mockPool = {
 jest.mock('mssql', () => ({
   connect: jest.fn(async () => mockPool),
   close: jest.fn().mockResolvedValue(undefined),
-  ConnectionPool: jest.fn().mockImplementation(() => mockPool),
+  ConnectionPool: jest.fn().mockImplementation((config) => ({
+    on: jest.fn(),
+    connect: () => require('mssql').connect(config)
+  })),
   Request: jest.fn(),
   NVarChar: jest.fn(),
   VarChar: jest.fn(),

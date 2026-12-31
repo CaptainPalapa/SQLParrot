@@ -32,7 +32,11 @@ const mockPool = {
 module.exports = {
   connect: jest.fn().mockResolvedValue(mockPool),
   close: jest.fn().mockResolvedValue(undefined),
-  ConnectionPool: jest.fn().mockImplementation(() => mockPool),
+  // Hands back whatever sql.connect is mocked to give, so a test only sets up one of them
+  ConnectionPool: jest.fn().mockImplementation((config) => ({
+    on: jest.fn(),
+    connect: () => module.exports.connect(config)
+  })),
   Request: jest.fn().mockImplementation(() => createMockRequest()),
   // Include common SQL types that might be used
   NVarChar: jest.fn(),

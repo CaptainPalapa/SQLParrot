@@ -19,6 +19,7 @@ let mockState = {
 };
 
 const createMockStorage = () => ({
+  getAccessKeys: jest.fn(() => []),
   getPasswordStatus: jest.fn(async () => {
     if (mockState.passwordStatusFails) {
       return { success: false, error: 'database is locked' };
@@ -456,6 +457,17 @@ describe('UI Authentication API', () => {
       expect(res.body.data.passwordRemoved).toBe(true);
       expect(mockStorageInstance.removePassword).toHaveBeenCalled();
       expect(mockState.passwordHash).toBeNull();
+    });
+
+    it('refuses while access keys exist, because they rely on the password', async () => {
+      mockStorageInstance.getAccessKeys.mockReturnValueOnce([{ id: 'key-1' }]);
+
+      const res = await request(app)
+        .post('/api/auth/remove-password')
+        .send({ currentPassword: KNOWN_PASSWORD });
+
+      expect(res.status).toBe(409);
+      expect(mockStorageInstance.removePassword).not.toHaveBeenCalled();
     });
 
     it('rejects removal when no password is set', async () => {

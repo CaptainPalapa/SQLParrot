@@ -2,6 +2,9 @@
   "name": "sql-parrot",
   "version": "1.10.2",
   "description": "Database Server Snapshot Management Tool",
+  "bin": {
+    "sqlparrot": "cli/sqlparrot.js"
+  },
   "scripts": {
     "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
     "dev:frontend": "cd frontend && npm run dev",
