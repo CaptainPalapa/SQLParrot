@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - **Vite bumped to 7.3.8 for CVE-2026-140097**, an actively exploited bug that lets anyone who can reach a Vite dev server read files or run code on the machine. The frontend dev server also stops listening on every network address (`host: true` removed), so `npm run dev` is reachable from this machine only. Docker and Tauri builds never ran the dev server and are unaffected.
+- **Dependencies refreshed across the root, backend, frontend and desktop app.** This clears every known npm advisory, including `proxy-addr`, `body-parser`, `path-to-regexp` and `tedious` in the backend, which ship in the Docker image. Vitest moves to 4 and concurrently to 10; everything else stays within its major version.
 
 ## [1.10.2] - 2026-09-07
 *Verify no longer deletes anything on its own*

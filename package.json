@@ -31,17 +31,23 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
-    "@tauri-apps/cli": "^2.10.0",
+    "@tauri-apps/cli": "^2.13.1",
     "bcryptjs": "^3.0.3",
-    "concurrently": "^9.2.1",
-    "dotenv": "^17.3.1",
+    "concurrently": "^10.1.0",
+    "dotenv": "^17.4.2",
     "eslint": "^9.39.5",
-    "globals": "^17.7.0",
+    "globals": "^17.15.1",
     "husky": "^9.1.7",
-    "jest": "^30.4.2",
-    "lint-staged": "^17.1.0",
-    "mssql": "^12.7.0",
-    "playwright": "^1.58.2",
-    "supertest": "^7.2.2"
+    "jest": "^30.5.2",
+    "lint-staged": "^17.7.1",
+    "mssql": "^12.8.9",
+    "playwright": "^1.66.1",
+    "supertest": "^7.3.2"
+  },
+  "overrides": {
+    "glob": "^15.0.20",
+    "test-exclude": {
+      "minimatch": "^11.0.31"
+    }
   }
 }

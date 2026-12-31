@@ -12,15 +12,15 @@
     "bcryptjs": "^3.0.3",
     "better-sqlite3": "^12.11.1",
     "cors": "^2.8.6",
-    "dotenv": "^17.3.1",
-    "express": "^5.2.1",
-    "mssql": "^12.7.0",
+    "dotenv": "^17.4.2",
+    "express": "^5.3.0",
+    "mssql": "^12.8.9",
     "uuid": "^11.1.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "eslint": "^9.39.5",
-    "globals": "^17.7.0",
-    "nodemon": "^3.1.14"
+    "globals": "^17.15.1",
+    "nodemon": "^3.1.15"
   }
 }
