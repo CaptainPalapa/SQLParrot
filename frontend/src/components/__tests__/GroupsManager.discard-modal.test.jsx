@@ -11,7 +11,6 @@ vi.mock('../../api', () => ({
     post: vi.fn(),
     delete: vi.fn(),
   },
-  isTauri: () => false,
 }));
 
 vi.mock('../../hooks/useModal', () => ({

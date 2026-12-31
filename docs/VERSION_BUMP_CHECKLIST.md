@@ -6,9 +6,6 @@
 
 - [ ] **`package.json`** (root) - Update `"version"` field
 - [ ] **`frontend/src/constants/version.js`** - Update `APP_VERSION` constant
-- [ ] **`src-tauri/Cargo.toml`** - Update `version = "X.Y.Z"` field
-- [ ] **`src-tauri/Cargo.lock`** - Update the `version` in this crate's own `[[package]]` entry
-- [ ] **`src-tauri/tauri.conf.json`** - Update `"version": "X.Y.Z"` field
 - [ ] **`CHANGELOG.md`** - Add new version entry with changes
 
 `npm run bump X.Y.Z` (i.e. `node scripts/bump-version.js X.Y.Z`) handles all of
@@ -22,7 +19,6 @@ After updating all version numbers:
 - [ ] Run `npm test` to ensure tests still pass
 - [ ] Run `cd frontend && npm run build` to verify frontend builds
 - [ ] Check that About panel displays correct version (if running dev server)
-- [ ] Verify Tauri app version (if building desktop app)
 
 ## Git Workflow
 
@@ -34,6 +30,5 @@ After updating all version numbers:
 ## Notes
 
 - The version in `frontend/src/constants/version.js` is displayed in the About panel
-- Tauri uses the version from `Cargo.toml` and `tauri.conf.json` for the desktop app
 - All versions should match exactly (e.g., "1.4.0" not "1.4" or "v1.4.0")
 

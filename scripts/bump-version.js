@@ -18,9 +18,6 @@ const path = require('path');
 const FILES = {
   packageJson: 'package.json',
   versionJs: 'frontend/src/constants/version.js',
-  cargoToml: 'src-tauri/Cargo.toml',
-  cargoLock: 'src-tauri/Cargo.lock',
-  tauriConf: 'src-tauri/tauri.conf.json',
   changelog: 'CHANGELOG.md'
 };
 
@@ -29,13 +26,6 @@ const FILES = {
  */
 function detectEol(content) {
   return content.includes('\r\n') ? '\r\n' : '\n';
-}
-
-/**
- * Escapes a string for safe use inside a regular expression
- */
-function escapeRegex(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**
@@ -124,87 +114,6 @@ function updateVersionJs(filePath, oldVersion, newVersion) {
   const newContent = content.replace(versionRegex, `$1${newVersion}$3`);
   writeFile(filePath, newContent);
   return { old: match[2], new: newVersion };
-}
-
-/**
- * Updates version in src-tauri/Cargo.toml
- */
-function updateCargoToml(filePath, oldVersion, newVersion) {
-  const content = readFile(filePath);
-  
-  // Match: version = "X.Y.Z"
-  const versionRegex = /(version\s*=\s*["'])(\d+\.\d+\.\d+)(["'])/;
-  const match = content.match(versionRegex);
-  
-  if (!match) {
-    console.error(`Error: Could not find version field in ${filePath}`);
-    process.exit(1);
-  }
-  
-  if (match[2] !== oldVersion) {
-    console.error(`Error: Current version mismatch in Cargo.toml. Expected ${oldVersion}, found ${match[2]}`);
-    process.exit(1);
-  }
-  
-  const newContent = content.replace(versionRegex, `$1${newVersion}$3`);
-  writeFile(filePath, newContent);
-  return { old: match[2], new: newVersion };
-}
-
-/**
- * Updates the crate's own version in src-tauri/Cargo.lock
- *
- * Cargo rewrites this itself on the next build, but leaving it stale means the
- * committed lockfile disagrees with Cargo.toml.
- */
-function updateCargoLock(filePath, cargoTomlPath, oldVersion, newVersion) {
-  const tomlContent = readFile(cargoTomlPath);
-  const nameMatch = tomlContent.match(/^\s*name\s*=\s*["']([^"']+)["']/m);
-
-  if (!nameMatch) {
-    console.error(`Error: Could not determine the crate name from ${cargoTomlPath}`);
-    process.exit(1);
-  }
-
-  const crateName = nameMatch[1];
-  const content = readFile(filePath);
-
-  // Match the [[package]] entry for this crate, then the version on the next line
-  const lockRegex = new RegExp(
-    `(name = "${escapeRegex(crateName)}"\\r?\\n\\s*version = ")(\\d+\\.\\d+\\.\\d+)(")`
-  );
-  const match = content.match(lockRegex);
-
-  if (!match) {
-    console.error(`Error: Could not find the "${crateName}" package entry in ${filePath}`);
-    process.exit(1);
-  }
-
-  if (match[2] !== oldVersion) {
-    console.error(`Error: Current version mismatch in Cargo.lock. Expected ${oldVersion}, found ${match[2]}`);
-    process.exit(1);
-  }
-
-  const newContent = content.replace(lockRegex, `$1${newVersion}$3`);
-  writeFile(filePath, newContent);
-  return { old: match[2], new: newVersion };
-}
-
-/**
- * Updates version in src-tauri/tauri.conf.json
- */
-function updateTauriConf(filePath, oldVersion, newVersion) {
-  const content = readFile(filePath);
-  const tauriConf = JSON.parse(content);
-  
-  if (tauriConf.version !== oldVersion) {
-    console.error(`Error: Current version mismatch in tauri.conf.json. Expected ${oldVersion}, found ${tauriConf.version}`);
-    process.exit(1);
-  }
-  
-  tauriConf.version = newVersion;
-  writeFile(filePath, JSON.stringify(tauriConf, null, 2) + '\n');
-  return { old: oldVersion, new: newVersion };
 }
 
 /**
@@ -297,31 +206,6 @@ function main() {
   results.push({
     file: FILES.versionJs,
     ...updateVersionJs(versionJsPath, oldVersion, newVersion)
-  });
-  
-  // Update src-tauri/Cargo.toml
-  const cargoTomlPath = path.join(projectRoot, FILES.cargoToml);
-  console.log(`Updating ${FILES.cargoToml}...`);
-  results.push({
-    file: FILES.cargoToml,
-    ...updateCargoToml(cargoTomlPath, oldVersion, newVersion)
-  });
-
-  // Update src-tauri/Cargo.lock (only the crate's own entry; the name is read
-  // from Cargo.toml, whose version has already been bumped above)
-  const cargoLockPath = path.join(projectRoot, FILES.cargoLock);
-  console.log(`Updating ${FILES.cargoLock}...`);
-  results.push({
-    file: FILES.cargoLock,
-    ...updateCargoLock(cargoLockPath, cargoTomlPath, oldVersion, newVersion)
-  });
-
-  // Update src-tauri/tauri.conf.json
-  const tauriConfPath = path.join(projectRoot, FILES.tauriConf);
-  console.log(`Updating ${FILES.tauriConf}...`);
-  results.push({
-    file: FILES.tauriConf,
-    ...updateTauriConf(tauriConfPath, oldVersion, newVersion)
   });
   
   // Update CHANGELOG.md

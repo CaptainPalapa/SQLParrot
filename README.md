@@ -8,8 +8,6 @@ A beautiful, modern tool for managing SQL Server database snapshots with a stunn
 ![Node.js](https://img.shields.io/badge/Node.js-18+-green.svg)
 ![React](https://img.shields.io/badge/React-18+-61dafb.svg)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind%20CSS-4.1+-38bdf8.svg)
-![Rust](https://img.shields.io/badge/Rust-1.77+-orange.svg)
-![Tauri](https://img.shields.io/badge/Tauri-2.9+-ffc131.svg)
 
 > **📝 Note:** SQL Parrot works best for individual developers managing SQL Server databases where you're the primary person modifying data. Rollbacks revert *all* changes since the snapshot was created—if multiple users are modifying data, a rollback might unexpectedly undo someone else's work.
 
@@ -46,28 +44,12 @@ A beautiful, modern tool for managing SQL Server database snapshots with a stunn
 
 ## 🚀 Quick Start
 
-SQL Parrot can be run three ways:
+SQL Parrot can be run two ways:
 
 | Method | Best For | Setup Time |
 |--------|----------|------------|
-| **🖥️ Desktop App** | End users, quick setup | ~2 minutes |
 | **🐳 Docker** | Server deployment, self-hosted | ~5 minutes |
 | **💻 npm dev** | Development, contributing | ~5 minutes |
-
-### Option 1: Desktop App (Easiest)
-
-Download the installer for your platform from [Releases](https://github.com/CaptainPalapa/SQLParrot/releases):
-- **Windows**: `.exe` or `.msi`
-- **macOS**: `.dmg`
-- **Linux**: `.AppImage` or `.deb`
-
-Launch the app, go to Settings, configure your SQL Server connection, and you're ready!
-
-📖 **See [docs/TAURI.md](docs/TAURI.md) for desktop app documentation**
-
----
-
-### Option 2: Docker or npm (Server/Development)
 
 **Prerequisites:**
 - Node.js 18+ (npm) or Docker
@@ -97,7 +79,7 @@ npm run dev
 
 **Access the application:**
 - **Frontend**: http://localhost:3000
-- **Backend API**: http://localhost:3001 (Docker/npm only)
+- **Backend API**: http://localhost:3001 (npm dev only; Docker serves both on port 3000)
 
 ---
 
@@ -174,16 +156,10 @@ Access the theme browser by clicking the palette icon (🎨) in the header:
 - **Tailwind CSS** - Utility-first CSS framework
 - **Lucide React** - Beautiful icon library
 
-### **Backend Stack (Docker/npm)**
+### **Backend Stack**
 - **Node.js** - JavaScript runtime
 - **Express** - Web application framework
 - **mssql** - SQL Server driver
-
-### **Backend Stack (Tauri Desktop)**
-- **Rust** - Systems programming language
-- **Tauri v2** - Desktop application framework
-- **tiberius** - SQL Server driver (TDS protocol)
-- **rusqlite** - SQLite driver for local metadata
 
 ### **Data Storage**
 - **Local SQLite Database** - All metadata stored locally
@@ -197,30 +173,21 @@ Access the theme browser by clicking the palette icon (🎨) in the header:
 
 ```
 SQLParrot/
-├── frontend/                 # React frontend (shared)
+├── frontend/                 # React frontend
 │   ├── src/
 │   │   ├── components/      # React components
 │   │   ├── contexts/        # React contexts
 │   │   ├── hooks/          # Custom React hooks
 │   │   └── utils/          # Utility functions
 │   └── package.json
-├── backend/                 # Node.js backend (Docker/npm)
+├── backend/                 # Node.js backend
 │   ├── server.js          # Express server
 │   ├── utils/
 │   │   └── metadataStorageSqlite.js
 │   └── package.json
-├── src-tauri/               # Rust backend (Desktop app)
-│   ├── src/
-│   │   ├── main.rs         # Entry point
-│   │   ├── lib.rs          # App setup
-│   │   ├── db/             # Database modules
-│   │   └── commands/       # Tauri commands
-│   ├── Cargo.toml
-│   └── tauri.conf.json
 ├── docs/                    # Documentation
 │   ├── screenshots/        # App screenshots for README
-│   ├── SNAPSHOT_BEHAVIOR.md # Snapshot technical details
-│   └── TAURI.md            # Desktop app docs
+│   └── SNAPSHOT_BEHAVIOR.md # Snapshot technical details
 ├── docker-compose.example.yml
 └── README.md
 ```

@@ -3,7 +3,7 @@ import { Database, CheckCircle, AlertCircle, Server, Loader2, Lock } from 'lucid
 import { Toast } from './ui/Modal';
 import FormInput from './ui/FormInput';
 import { useNotification } from '../hooks/useNotification';
-import { api, isTauri } from '../api';
+import { api } from '../api';
 import { usePassword } from '../contexts/PasswordContext';
 import PasswordManagementModal from './PasswordManagementModal';
 
@@ -292,37 +292,35 @@ const SettingsPanel = () => {
         </div>
       </div>
 
-      {/* Environment Configuration - Docker/Express only */}
-      {!isTauri() && (
-        <div className="card p-6">
-          <h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
-            Environment Configuration
-          </h3>
+      {/* Environment Configuration */}
+      <div className="card p-6">
+        <h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+          Environment Configuration
+        </h3>
 
-          <div className="space-y-4">
-            <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
-              <div className="flex items-center space-x-2 mb-2">
-                <Database className="w-5 h-5 text-blue-600" />
-                <span className="text-sm font-medium text-blue-800 dark:text-blue-200">
-                  Snapshot Storage Path
-                </span>
+        <div className="space-y-4">
+          <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
+            <div className="flex items-center space-x-2 mb-2">
+              <Database className="w-5 h-5 text-blue-600" />
+              <span className="text-sm font-medium text-blue-800 dark:text-blue-200">
+                Snapshot Storage Path
+              </span>
+            </div>
+            <div className="text-sm text-blue-700 dark:text-blue-300">
+              <div className="font-mono bg-blue-100 dark:bg-blue-800 px-2 py-1 rounded text-xs">
+                {snapshotPath || 'Loading...'}
               </div>
-              <div className="text-sm text-blue-700 dark:text-blue-300">
-                <div className="font-mono bg-blue-100 dark:bg-blue-800 px-2 py-1 rounded text-xs">
-                  {snapshotPath || 'Loading...'}
-                </div>
-                <p className="mt-2 text-xs">
-                  This path is used in SQL Server CREATE DATABASE commands for snapshot storage.
-                  Configured via SNAPSHOT_PATH environment variable.
-                  <br />
-                  <span className="font-medium">Note:</span> For Docker containers (especially Linux containers on Windows),
-                  this must be a Docker volume, not a bind mount, to ensure proper file permissions and access.
-                </p>
-              </div>
+              <p className="mt-2 text-xs">
+                This path is used in SQL Server CREATE DATABASE commands for snapshot storage.
+                Configured via SNAPSHOT_PATH environment variable.
+                <br />
+                <span className="font-medium">Note:</span> For Docker containers (especially Linux containers on Windows),
+                this must be a Docker volume, not a bind mount, to ensure proper file permissions and access.
+              </p>
             </div>
           </div>
         </div>
-      )}
+      </div>
 
       {/* Metadata Storage Status */}
       <div className="card p-6">

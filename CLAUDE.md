@@ -3,63 +3,36 @@
 # SQL Parrot - Project Overview
 
 ## Project Overview
-SQL Parrot is a database snapshot management tool for SQL Server. It provides a beautiful UI for creating, managing, and rolling back to database snapshots for testing workflows. Available as both a Docker/npm web deployment and a Tauri desktop application.
+SQL Parrot is a database snapshot management tool for SQL Server. It provides a beautiful UI for creating, managing, and rolling back to database snapshots for testing workflows. It runs as a web app, deployed with Docker or run with npm.
 
 ## Architecture
 
-### Dual-Stack Deployment Model
-- **Docker/npm**: Node.js/Express + mssql - Server deployment, self-hosted, multi-user
-- **Tauri Desktop**: Rust + tiberius - Desktop app, "double-click and run", single user
-
-### Frontend (Shared)
+### Frontend
 - **React 18** + Vite + Tailwind CSS (in `frontend/`)
-- Works with both backends via API abstraction layer
+- Talks to the backend through the API client in `frontend/src/api/`
 
-### Backend - Docker/npm
+### Backend
 - **Express.js** + mssql driver (in `backend/`)
 - Configuration via `.env` file
 - SQLite for metadata storage (`backend/data/sqlparrot.db`)
 
-### Backend - Tauri Desktop
-- **Rust** + tiberius (TDS protocol) + rusqlite (in `src-tauri/`)
-- Configuration via Settings UI (stored in app data directory)
-- SQLite for metadata storage (in app data directory)
-
 ## Project Structure
 ```
 SQLParrot/
-├── frontend/              # Shared React frontend
+├── frontend/              # React frontend
 │   ├── src/
 │   │   ├── components/    # React components
 │   │   ├── contexts/      # React contexts
 │   │   ├── hooks/         # Custom React hooks
-│   │   └── utils/         # Utility functions (including API abstraction)
+│   │   └── utils/         # Utility functions
 │   └── package.json
-├── backend/               # Node.js backend (Docker/npm)
+├── backend/               # Node.js backend
 │   ├── server.js          # Express server
 │   ├── utils/
 │   │   └── metadataStorageSqlite.js
 │   └── package.json
-├── src-tauri/             # Rust backend (Desktop app)
-│   ├── src/
-│   │   ├── main.rs        # Entry point
-│   │   ├── lib.rs         # App setup, command registration
-│   │   ├── config.rs      # Connection profile management
-│   │   ├── models.rs      # Shared data types
-│   │   ├── db/            # Database modules
-│   │   │   ├── sqlserver.rs   # SQL Server via tiberius
-│   │   │   └── metadata.rs    # SQLite metadata storage
-│   │   └── commands/      # Tauri command handlers
-│   │       ├── connection.rs
-│   │       ├── groups.rs
-│   │       ├── profiles.rs
-│   │       ├── snapshots.rs
-│   │       └── settings.rs
-│   ├── Cargo.toml
-│   └── tauri.conf.json
 ├── docs/                  # Documentation
 │   ├── SNAPSHOT_BEHAVIOR.md
-│   ├── TAURI.md
 │   ├── ENVIRONMENT_SETUP.md
 │   └── private/           # Internal docs (gitignored)
 ├── scripts/               # Development scripts
@@ -70,20 +43,10 @@ SQLParrot/
 ```
 
 ## Important Notes
-- The frontend is shared between both deployment methods (Docker/npm and Tauri)
 - Metadata is stored in SQLite, not in SQL Server
-- Configuration differs: `.env` file for Docker/npm, Settings UI for Tauri
-- Both backends implement the same API surface for the frontend
+- Configuration comes from the `.env` file and the connection profiles saved in the UI
 
 # SQL Parrot - Technology Stack
-
-## Rust Crates (Tauri)
-- `tauri` v2 - Desktop app framework
-- `tiberius` - SQL Server driver (TDS protocol)
-- `rusqlite` - SQLite for metadata storage
-- `tokio` - Async runtime
-- `serde` / `serde_json` - Serialization
-- `chrono` - Date/time handling
 
 ## Node.js Stack
 - `express` - Web framework
@@ -104,14 +67,10 @@ SQLParrot/
 # Install all dependencies
 npm run install:all
 
-# Web development (Docker/npm stack)
+# Development
 npm run dev              # Start both frontend and backend
 npm run dev:frontend     # Frontend only (Vite on port 3000)
 npm run dev:backend      # Backend only (Express on port 3001)
-
-# Desktop development (Tauri stack)
-npm run tauri:dev        # Run desktop app in dev mode
-npm run tauri:build      # Build production desktop app
 ```
 
 ## Git Workflow
@@ -119,9 +78,6 @@ npm run tauri:build      # Build production desktop app
 - Public open source repo (AGPL v3 + Commercial dual license)
 
 ## Documentation References
-- Tauri v2 docs: https://v2.tauri.app/
-- Tiberius (Rust SQL Server): https://docs.rs/tiberius/
-- Desktop app docs: `docs/TAURI.md`
 - Snapshot behavior: `docs/SNAPSHOT_BEHAVIOR.md`
 - Environment setup: `docs/ENVIRONMENT_SETUP.md`
 

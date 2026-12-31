@@ -90,7 +90,7 @@ const DatabaseSelector = ({ selectedDatabases = [], onSelectionChange, className
     setIsLoading(true);
     try {
       const data = await api.get('/api/databases');
-      // Handle both ApiResponse format (Tauri) and legacy format (Express)
+      // Normalized response has the array in data; fall back to a databases property
       const databases = data.data || data.databases || [];
       setDatabases(databases);
     } catch (error) {

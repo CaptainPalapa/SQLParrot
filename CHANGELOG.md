@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **The Windows desktop app.** SQL Parrot is now the web version only, run with Docker or npm. Releases no longer include installers; the last one with them is 1.10.2 (#121).
+
 ### Security
-- **Vite bumped to 7.3.8 for CVE-2026-140097**, an actively exploited bug that lets anyone who can reach a Vite dev server read files or run code on the machine. The frontend dev server also stops listening on every network address (`host: true` removed), so `npm run dev` is reachable from this machine only. Docker and Tauri builds never ran the dev server and are unaffected.
-- **Dependencies refreshed across the root, backend, frontend and desktop app.** This clears every known npm advisory, including `proxy-addr`, `body-parser`, `path-to-regexp` and `tedious` in the backend, which ship in the Docker image. Vitest moves to 4 and concurrently to 10; everything else stays within its major version.
-- **Desktop app: SQL Server driver (`tiberius`) updated to 0.13**, which replaces an outdated TLS library (`rustls` 0.21) that had six open advisories. Building the desktop app now needs Rust 1.88 or later.
+- **Vite bumped to 7.3.8 for CVE-2026-140097**, an actively exploited bug that lets anyone who can reach a Vite dev server read files or run code on the machine. The frontend dev server also stops listening on every network address (`host: true` removed), so `npm run dev` is reachable from this machine only. Docker builds never ran the dev server and are unaffected.
+- **Dependencies refreshed across the root, backend and frontend.** This clears every known npm advisory, including `proxy-addr`, `body-parser`, `path-to-regexp` and `tedious` in the backend, which ship in the Docker image. Vitest moves to 4 and concurrently to 10; everything else stays within its major version.
 
 ### Added
-- **A live test for snapshot and rollback** (`npm run test:live`, and `cargo run --example live_snapshot_test` for the desktop code). It runs against a real SQL Server on throwaway databases and stays out of the normal test suite.
+- **A live test for snapshot and rollback** (`npm run test:live`). It runs against a real SQL Server on throwaway databases and stays out of the normal test suite.
 
 ## [1.10.2] - 2026-09-07
 *Verify no longer deletes anything on its own*

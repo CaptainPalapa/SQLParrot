@@ -1,4 +1,4 @@
 // ABOUTME: API module exports for clean imports
-// ABOUTME: Usage: import { api, apiCall, isTauri } from '../api';
+// ABOUTME: Usage: import { api, apiCall } from '../api';
 
-export { api, apiCall, isTauri } from './client.js';
+export { api, apiCall } from './client.js';

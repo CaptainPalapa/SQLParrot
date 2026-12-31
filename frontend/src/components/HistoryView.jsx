@@ -21,23 +21,7 @@ const HistoryView = () => {
     setIsLoading(true);
     try {
       const data = await api.get('/api/history');
-      // Handle both Express format ({ operations: [...] }) and Tauri format ({ data: [...] })
-      const historyData = data.operations || data.data || [];
-      // Map Tauri field names to frontend expected names
-      const typeMap = {
-        'create_snapshot': 'create_snapshots',
-        'rollback': 'restore_snapshot',
-        'delete_snapshot': 'delete_snapshot',
-      };
-      const normalizedHistory = historyData.map(entry => {
-        const rawType = entry.type || entry.operation_type;
-        return {
-          ...entry,
-          type: typeMap[rawType] || rawType,
-          userName: entry.userName || entry.user_name,
-        };
-      });
-      setHistory(normalizedHistory);
+      setHistory(data.operations || []);
       // Reset to first page when data changes
       setCurrentPage(1);
     } catch (error) {

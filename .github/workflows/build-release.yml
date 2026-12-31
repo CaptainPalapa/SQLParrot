@@ -68,78 +68,6 @@ jobs:
         fail_ci_if_error: false
         verbose: true
 
-  build:
-    needs: test  # Only build if tests pass
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: 'windows-latest'
-            args: ''
-
-    runs-on: ${{ matrix.platform }}
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: 'npm'
-
-      - name: Install root dependencies
-        run: npm ci
-
-      - name: Install frontend dependencies
-        run: |
-          cd frontend
-          npm ci
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      # Caches ~/.cargo and src-tauri/target, keyed on Cargo.lock and the
-      # toolchain version. The Tauri build otherwise recompiles the whole Rust
-      # dependency tree on every release, which dominates this job's runtime.
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: Install system dependencies (Windows)
-        if: matrix.platform == 'windows-latest'
-        run: |
-          choco install nsis -y
-
-      - name: Install Tauri CLI
-        run: npm install -g @tauri-apps/cli@latest
-
-      - name: Build frontend
-        run: |
-          cd frontend
-          npm run build
-
-      - name: Build Tauri app
-        run: npm run tauri:build
-        env:
-          # Code signing is optional - only set if you have signing keys
-          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
-          TAURI_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
-        continue-on-error: false
-
-      - name: Upload Windows artifacts
-        if: matrix.platform == 'windows-latest'
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-installer
-          path: |
-            src-tauri/target/release/bundle/nsis/**/*.exe
-            src-tauri/target/release/bundle/msi/**/*.msi
-          retention-days: 30
-          if-no-files-found: warn
-
   build-docker:
     needs: test  # Only build if tests pass
     runs-on: ubuntu-latest
@@ -180,27 +108,17 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
-  upload-release:
-    needs: [test, build]  # Require both tests and build to pass
+  create-release:
+    needs: [test, build-docker]  # Require tests and the Docker image to succeed
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: Get tag name
-        id: tag
-        run: echo "TAG_NAME=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-
-      - name: Upload to Release
+      - name: Create Release
         uses: softprops/action-gh-release@v1
         with:
-          files: artifacts/**/*
-          tag_name: ${{ steps.tag.outputs.TAG_NAME }}
+          tag_name: ${{ github.ref_name }}
           draft: false
           prerelease: false
         env:
@@ -209,7 +127,7 @@ jobs:
   # Optional: runs only when all jobs above succeed. Add repo secrets to enable email:
   # MAIL_TO, MAIL_USERNAME, MAIL_PASSWORD; for Gmail use app password. Optional: MAIL_FROM, SMTP_SERVER (default smtp.gmail.com), SMTP_PORT (default 465).
   notify-success:
-    needs: [test, build, build-docker, upload-release]
+    needs: [test, build-docker, create-release]
     runs-on: ubuntu-latest
     steps:
       - name: Send email (release ready)
@@ -230,5 +148,5 @@ jobs:
             Repository: ${{ github.repository }}
             Workflow: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-            Installers and release assets are available on the GitHub release page.
+            The Docker image is published at ghcr.io/captainpalapa/sqlparrot, and the release is on the GitHub release page.
         continue-on-error: true

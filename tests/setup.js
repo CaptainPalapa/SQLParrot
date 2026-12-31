@@ -6,10 +6,7 @@ require('dotenv').config();
 const path = require('path');
 const fs = require('fs');
 
-// Setup test database - creates a fresh database with Node.js schema
-// Note: We do NOT copy the bundled database (from Rust) because it may have
-// a different schema that causes corruption or incompatible queries.
-// Instead, we always create a fresh database with the correct Node.js schema.
+// Setup test database - always creates a fresh database with the current schema
 async function setupTestDatabase() {
   const testDbPath = path.join(__dirname, '..', 'data', 'sqlparrot.db');
   const testDbDir = path.dirname(testDbPath);

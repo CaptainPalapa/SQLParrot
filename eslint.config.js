@@ -9,7 +9,6 @@ module.exports = [
     ignores: [
       'frontend/**',
       'backend/**',
-      'src-tauri/**',
       'coverage/**',
       'dist/**',
     ],

@@ -20,4 +20,4 @@ SQL Parrot is a database snapshot management tool for SQL Server. It has a React
 
 ### Project structure
 
-See `README.md` for full project structure. Key directories: `frontend/` (React+Vite), `backend/` (Express+SQLite), `src-tauri/` (optional Rust desktop app).
+See `README.md` for full project structure. Key directories: `frontend/` (React+Vite), `backend/` (Express+SQLite).

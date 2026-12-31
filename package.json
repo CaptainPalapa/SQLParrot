@@ -8,9 +8,6 @@
     "dev:backend": "cd backend && npm run dev",
     "install:all": "npm install && cd frontend && npm install && cd ../backend && npm install",
     "start:docker": "cd backend && npm start",
-    "tauri": "npx tauri",
-    "tauri:dev": "npx tauri dev",
-    "tauri:build": "npx tauri build && node src-tauri/scripts/patch-nsis-installer.js",
     "test": "jest",
     "test:api": "jest tests/snapshot-rollback-api.spec.js",
     "test:profiles": "jest tests/profile-management-api.spec.js",
@@ -32,7 +29,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
-    "@tauri-apps/cli": "^2.13.1",
     "bcryptjs": "^3.0.3",
     "concurrently": "^10.1.0",
     "dotenv": "^17.4.2",

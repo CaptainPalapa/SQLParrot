@@ -11,7 +11,6 @@ vi.mock('../../api', () => ({
     get: vi.fn(),
     getProfiles: vi.fn(),
   },
-  isTauri: () => false,
 }));
 
 vi.mock('../../hooks/useModal', () => ({
