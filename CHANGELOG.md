@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 - **The Windows desktop app.** SQL Parrot is now the web version only, run with Docker or npm. Releases no longer include installers; the last one with them is 1.10.2 (#121).
+- **Codecov.** Coverage is no longer uploaded, and pull requests no longer get its comments and checks. Coverage still shows in the test output.
 
 ### Security
 - **The password check now covers every way of writing an API address.** Some requests could get past it. Update if you rely on the password.

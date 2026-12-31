@@ -69,16 +69,3 @@ jobs:
     - name: Run frontend tests (Vitest) with coverage
       run: cd frontend && npm run test:run -- --coverage
       timeout-minutes: 10
-
-    - name: Upload coverage reports to Codecov
-      uses: codecov/codecov-action@v5
-      timeout-minutes: 5
-      with:
-        # Using GitHub App (no token needed after app installation)
-        # If GitHub App is not installed, uncomment token line below:
-        # token: ${{ secrets.CODECOV_TOKEN }}
-        files: ./coverage/coverage-final.json,./frontend/coverage/coverage-final.json
-        flags: unittests
-        name: codecov-umbrella
-        fail_ci_if_error: false  # Don't fail if coverage upload fails
-        verbose: true
