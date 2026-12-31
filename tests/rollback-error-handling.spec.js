@@ -8,6 +8,10 @@
  */
 
 const request = require('supertest');
+const { createFakeSqlServer } = require('./helpers/fakeSqlServer');
+
+const snapshotsOf = (records) => records.flatMap((r) =>
+  r.databaseSnapshots.map((d) => ({ name: d.snapshotName, source: d.database })));
 
 // Mock mssql module
 jest.mock('mssql');
@@ -19,6 +23,9 @@ let mockGroups = [];
 const createMockStorage = () => ({
   getAllSnapshots: jest.fn(async () => mockSnapshots),
   getAllGroups: jest.fn(async () => mockGroups),
+  getNextSequence: jest.fn(() => 1),
+  setGroupError: jest.fn(),
+  clearGroupError: jest.fn(),
   getGroup: jest.fn((id) => mockGroups.find(g => g.id === id) || null),
   deleteSnapshot: jest.fn((_id) => ({ success: true })),
   addSnapshot: jest.fn(() => ({ success: true })),
@@ -84,34 +91,14 @@ describe('Rollback Error Handling', () => {
 
       mockGroups = [{
         id: 'group-123',
-        name: 'Test Group' // Group exists, but snapshot.groupName is undefined
+        name: 'Test Group', // Group exists, but snapshot.groupName is undefined
+        databases: ['test_db']
       }];
 
       // Mock SQL connection and queries
       const sql = require('mssql');
-      const mockRequest = {
-        query: jest.fn()
-      };
-      const mockPool = {
-        request: jest.fn(() => mockRequest),
-        close: jest.fn()
-      };
-
-      sql.connect = jest.fn().mockResolvedValue(mockPool);
-
-      // Mock successful rollback queries
-      mockRequest.query
-        .mockResolvedValueOnce({ recordset: [] }) // No external snapshots
-        .mockResolvedValueOnce({ recordset: [] }) // No snapshots to drop
-        .mockResolvedValueOnce({ recordset: [{ name: 'sf_test123_test_db' }] }) // Snapshot exists
-        .mockResolvedValueOnce({ recordset: [] }) // Kill connections
-        .mockResolvedValueOnce({ recordset: [] }) // Set single user
-        .mockResolvedValueOnce({ recordset: [{ state_desc: 'ONLINE' }] }) // Check state
-        .mockResolvedValueOnce({ recordset: [] }) // Restore
-        .mockResolvedValueOnce({ recordset: [] }) // Set multi user
-        .mockResolvedValueOnce({ recordset: [] }) // Cleanup remaining
-        .mockResolvedValueOnce({ recordset: [] }) // Get database files for checkpoint
-        .mockResolvedValueOnce({ recordset: [] }); // Create checkpoint
+      const fake = createFakeSqlServer({ snapshots: snapshotsOf(mockSnapshots) });
+      sql.connect = jest.fn(async () => fake.pool);
 
       const response = await request(app)
         .post(`/api/snapshots/${snapshotId}/rollback`);
@@ -144,33 +131,13 @@ describe('Rollback Error Handling', () => {
 
       mockGroups = [{
         id: 'group-456',
-        name: 'My Test Group'
+        name: 'My Test Group',
+        databases: ['test_db2']
       }];
 
       const sql = require('mssql');
-      const mockRequest = {
-        query: jest.fn()
-      };
-      const mockPool = {
-        request: jest.fn(() => mockRequest),
-        close: jest.fn()
-      };
-
-      sql.connect = jest.fn().mockResolvedValue(mockPool);
-
-      // Mock queries - checkpoint creation should use group.name
-      mockRequest.query
-        .mockResolvedValueOnce({ recordset: [] }) // External snapshots check
-        .mockResolvedValueOnce({ recordset: [] }) // Drop snapshots
-        .mockResolvedValueOnce({ recordset: [{ name: 'sf_test456_test_db2' }] }) // Snapshot exists
-        .mockResolvedValueOnce({ recordset: [] }) // Kill connections
-        .mockResolvedValueOnce({ recordset: [] }) // Set single user
-        .mockResolvedValueOnce({ recordset: [{ state_desc: 'ONLINE' }] }) // Check state
-        .mockResolvedValueOnce({ recordset: [] }) // Restore
-        .mockResolvedValueOnce({ recordset: [] }) // Set multi user
-        .mockResolvedValueOnce({ recordset: [] }) // Cleanup
-        .mockResolvedValueOnce({ recordset: [{ name: 'test_file', physical_name: '/path/file.mdf' }] }) // DB files
-        .mockResolvedValueOnce({ recordset: [] }); // Create checkpoint
+      const fake = createFakeSqlServer({ snapshots: snapshotsOf(mockSnapshots) });
+      sql.connect = jest.fn(async () => fake.pool);
 
       const response = await request(app)
         .post(`/api/snapshots/${snapshotId}/rollback`);
@@ -221,31 +188,20 @@ describe('Rollback Error Handling', () => {
 
       mockGroups = [{
         id: 'group-error',
-        name: 'Error Group'
+        name: 'Error Group',
+        databases: ['error_db']
       }];
 
       const sql = require('mssql');
-      const mockRequest = {
-        query: jest.fn()
-      };
-      const mockPool = {
-        request: jest.fn(() => mockRequest),
-        close: jest.fn()
-      };
-
-      sql.connect = jest.fn().mockResolvedValue(mockPool);
-
-      // Mock snapshot doesn't exist (simulating it was dropped)
-      mockRequest.query
-        .mockResolvedValueOnce({ recordset: [] }) // External snapshots
-        .mockResolvedValueOnce({ recordset: [] }) // Drop snapshots
-        .mockResolvedValueOnce({ recordset: [] }); // Snapshot doesn't exist
+      const fake = createFakeSqlServer({ snapshots: [] });
+      sql.connect = jest.fn(async () => fake.pool);
 
       const response = await request(app)
         .post(`/api/snapshots/${snapshotId}/rollback`);
 
-      // Should return 500 with failedRollbacks
-      expect(response.status).toBe(500);
+      // Caught before anything was touched, so it is a conflict rather than a failure
+      expect(response.status).toBe(409);
+      expect(response.body.databasesChanged).toBe(false);
       expect(response.body).toHaveProperty('success', false);
       expect(response.body).toHaveProperty('failedRollbacks');
       expect(Array.isArray(response.body.failedRollbacks)).toBe(true);
@@ -273,29 +229,16 @@ describe('Rollback Error Handling', () => {
 
       mockGroups = [{
         id: 'group-detail',
-        name: 'Detail Group'
+        name: 'Detail Group',
+        databases: ['detail_db']
       }];
 
       const sql = require('mssql');
-      const mockRequest = {
-        query: jest.fn()
-      };
-      const mockPool = {
-        request: jest.fn(() => mockRequest),
-        close: jest.fn()
-      };
-
-      sql.connect = jest.fn().mockResolvedValue(mockPool);
-
-      // Mock restore failure
-      mockRequest.query
-        .mockResolvedValueOnce({ recordset: [] }) // External snapshots
-        .mockResolvedValueOnce({ recordset: [] }) // Drop snapshots
-        .mockResolvedValueOnce({ recordset: [{ name: 'sf_detail123_detail_db' }] }) // Snapshot exists
-        .mockResolvedValueOnce({ recordset: [] }) // Kill connections
-        .mockResolvedValueOnce({ recordset: [] }) // Set single user
-        .mockResolvedValueOnce({ recordset: [{ state_desc: 'ONLINE' }] }) // Check state
-        .mockRejectedValueOnce(new Error('RESTORE DATABASE failed: Database is in use')); // Restore fails
+      const fake = createFakeSqlServer({
+        snapshots: snapshotsOf(mockSnapshots),
+        failures: [{ match: /RESTORE DATABASE/, error: new Error('RESTORE DATABASE failed: Database is in use') }]
+      });
+      sql.connect = jest.fn(async () => fake.pool);
 
       const response = await request(app)
         .post(`/api/snapshots/${snapshotId}/rollback`);

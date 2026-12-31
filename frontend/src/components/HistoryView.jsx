@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Clock, Database, Camera, Trash2, RotateCcw, ChevronLeft, ChevronRight, AlertTriangle, Scissors } from 'lucide-react';
+import { Clock, Database, Camera, Trash2, RotateCcw, ChevronLeft, ChevronRight, AlertTriangle, Scissors, KeyRound } from 'lucide-react';
 import { Toast } from './ui/Modal';
 import { useNotification } from '../hooks/useNotification';
 import Modal from './ui/Modal';
@@ -76,7 +76,11 @@ const HistoryView = () => {
       case 'create_automatic_checkpoint':
         return Clock;
       case 'restore_snapshot':
+      case 'restore_snapshot_failed':
         return RotateCcw;
+      case 'create_access_key':
+      case 'delete_access_key':
+        return KeyRound;
       case 'trim_history':
         return Scissors;
       case 'migrate_config_to_profiles':
@@ -92,6 +96,8 @@ const HistoryView = () => {
         return 'text-green-600 bg-green-100 dark:bg-green-900';
       case 'update_group':
         return 'text-blue-600 bg-blue-100 dark:bg-blue-900';
+      case 'restore_snapshot_failed':
+      case 'delete_access_key':
       case 'delete_group':
         return 'text-red-600 bg-red-100 dark:bg-red-900';
       case 'create_snapshots':
@@ -112,6 +118,12 @@ const HistoryView = () => {
   };
 
   const formatOperationDescription = (operation) => {
+    const keyName = operation.details?.accessKeyName;
+    const text = describeOperation(operation);
+    return keyName && !operation.type.includes('access_key') ? `${text} by key "${keyName}"` : text;
+  };
+
+  const describeOperation = (operation) => {
     // Handle both old format (direct properties) and new format (properties in details)
     const getProperty = (prop) => operation[prop] || operation.details?.[prop];
     // Fallback for groupName - snapshots from metadata don't store it, so old entries may be undefined
@@ -140,6 +152,14 @@ const HistoryView = () => {
       }
       case 'restore_snapshot':
         return `Restored snapshot "${getProperty('snapshotName') || getProperty('displayName')}" for group "${getGroupName()}"`;
+      case 'restore_snapshot_failed': {
+        const failed = (operation.results || []).filter(r => !r.success).map(r => r.database).join(', ');
+        return `Failed to restore snapshot "${getProperty('snapshotName')}" for group "${getGroupName()}"${failed ? ` (${failed})` : ''}`;
+      }
+      case 'create_access_key':
+        return `Created access key "${getProperty('accessKeyName')}"`;
+      case 'delete_access_key':
+        return `Revoked access key "${getProperty('accessKeyName')}"`;
       case 'delete_snapshot':
         return `Deleted snapshot "${getProperty('snapshotName') || getProperty('displayName')}" from group "${getGroupName()}"`;
       case 'trim_history':

@@ -48,6 +48,7 @@ WORKDIR /app/backend
 
 COPY --from=backend-deps /app/backend/node_modules ./node_modules
 COPY backend/ ./
+COPY cli/ /app/cli/
 
 # server.js resolves the static bundle as ../frontend/dist, so the two-directory
 # layout has to survive into the runtime image.

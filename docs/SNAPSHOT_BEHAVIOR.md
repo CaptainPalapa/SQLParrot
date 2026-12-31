@@ -221,20 +221,21 @@ When you execute `RESTORE DATABASE [X] FROM DATABASE_SNAPSHOT = 'Y'`:
 
 1. SQL Server **requires** all other snapshots of database X to be dropped first
 2. SQL Server won't auto-delete them - it simply **refuses** to restore if others exist
-3. The snapshot you restore FROM (Y) gets **consumed** by the restore operation
+3. The snapshot you restore FROM (Y) survives, and could be restored from again
 
 **Why must other snapshots be dropped?** Those snapshots were based on a database state (or progression of states) that will no longer exist after the restore. Once you revert to an earlier point-in-time, later snapshots become invalid - they reference pages and data from a timeline that's been discarded.
 
 **Example:** If you have snapshots A, B, C on database X and want to restore from B:
 - You must DROP A and C first (SQL Server requirement)
 - Then `RESTORE DATABASE X FROM DATABASE_SNAPSHOT = B`
-- B is consumed/deleted by the restore
+- B still exists, and SQL Parrot then removes it
 - Result: zero snapshots remain
 
 **What SQL Parrot does:**
 - Pre-emptively drops all group-related snapshots before restore
 - Detects and warns about external snapshots (won't delete those - provides SQL instead)
 - Creates a fresh "Automatic" checkpoint after successful restore
+- When an AI agent or script restores with an access key, keeps the snapshot instead, so it can be used again (see [AI_ACCESS.md](AI_ACCESS.md))
 
 ---
 

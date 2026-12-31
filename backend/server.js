@@ -1,8 +1,17 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
-const sql = require('mssql');
 const bcrypt = require('bcryptjs');
+const {
+  openPool,
+  openSnapshotPool,
+  listSnapshotsOf,
+  dropSnapshots,
+  createSnapshotSet,
+  restoreSnapshotSet,
+  findGroupProblems
+} = require('./utils/snapshotOperations');
+const { generateAccessKey, hashAccessKey, readAccessKey, matchAllowedRequest } = require('./utils/accessKeys');
 
 // Standardized API response utility
 const createApiResponse = (success, data = null, messages = {}) => {
@@ -107,15 +116,134 @@ function cleanupTimers() {
   }
 }
 
+// Let an access key through only for snapshot work in the groups it was given
+async function authorizeAccessKey(accessKey, req, res, next) {
+  try {
+    const key = metadataStorage.findAccessKey(hashAccessKey(accessKey));
+    if (!key) {
+      return res.status(401).json(createErrorResponse('Access key not recognized. It may have been revoked.', 401));
+    }
+
+    const wanted = matchAllowedRequest(req.method, req.path);
+    if (!wanted) {
+      return res.status(403).json(createErrorResponse(
+        'Access keys can only work with snapshots. Ask a person to do this in SQL Parrot.',
+        403
+      ));
+    }
+
+    let groupId = wanted.scope === 'group' ? wanted.id : null;
+    if (wanted.scope === 'snapshot') {
+      const snapshot = (await metadataStorage.getAllSnapshots()).find(s => s.id === wanted.id);
+      groupId = snapshot?.groupId ?? null;
+    }
+    if (wanted.scope && !key.groupIds.includes(groupId)) {
+      return res.status(403).json(createErrorResponse(
+        `This access key does not cover that ${wanted.scope}, or the ${wanted.scope} does not exist.`,
+        403
+      ));
+    }
+
+    req.accessKey = key;
+    return next();
+  } catch (error) {
+    console.error('Error checking access key:', error);
+    return res.status(500).json(createErrorResponse('Access key check failed', 500));
+  }
+}
+
+// Snapshot work claims the databases it touches, and anything else that wants one of
+// them is told it is busy. Claims are per database rather than per group, because the
+// same database can be in two groups on different connection profiles.
+const claimedDatabases = new Map(); // "server:port/database" -> { groupName, operation, startedAt }
+let serverWideClaim = null; // same shape, for cleanups that act on every snapshot
+
+const databaseKeys = (target) => (target.group.databases || []).map(
+  db => `${target.config.server}:${target.config.port}/${db}`.toLowerCase()
+);
+
+const currentClaim = (target) =>
+  serverWideClaim || databaseKeys(target).map(key => claimedDatabases.get(key)).find(Boolean) || null;
+
+/** Claim a group's databases. Returns { release } or, if something has them, { busy }. */
+function claimDatabases(target, operation) {
+  const busy = currentClaim(target);
+  if (busy) return { busy };
+  const claim = { groupName: target.group.name, operation, startedAt: new Date().toISOString() };
+  const keys = databaseKeys(target);
+  keys.forEach(key => claimedDatabases.set(key, claim));
+  return { release: () => keys.forEach(key => claimedDatabases.delete(key)) };
+}
+
+function sendBusy(res, claim) {
+  const about = claim.groupName ? ` on group '${claim.groupName}'` : '';
+  const message = `Busy: ${claim.operation}${about} has been running since ${claim.startedAt}. Nothing was changed. Try again when it is done.`;
+  return res.status(409).json({
+    success: false, error: message, message, busy: true, busyWith: claim, databasesChanged: false
+  });
+}
+
+/** Run a handler that acts on the whole server, only while nothing else is running. */
+function serverWide(operation, handler) {
+  return async (req, res) => {
+    const busy = serverWideClaim || claimedDatabases.values().next().value;
+    if (busy) return sendBusy(res, busy);
+    serverWideClaim = { groupName: null, operation, startedAt: new Date().toISOString() };
+    try {
+      return await handler(req, res);
+    } finally {
+      serverWideClaim = null;
+    }
+  };
+}
+
+/** Run a handler while holding the databases of the group that findGroupId points to. */
+function holdingGroup(operation, findGroupId, handler) {
+  return async (req, res) => {
+    let claim = null;
+    try {
+      const groupId = await findGroupId(req);
+      const target = groupId ? await getGroupTarget(groupId) : null;
+      // No such group: the handler has its own answer for that
+      claim = target && claimDatabases(target, operation);
+    } catch (error) {
+      // The group's connection cannot be worked out, so nothing can be running on it.
+      // The handler reports that itself, or carries on if it does not need SQL Server,
+      // as when a person moves the group to another connection.
+      console.warn(`Could not look up the server before ${operation}: ${error.message}`);
+    }
+    if (claim?.busy) return sendBusy(res, claim.busy);
+    try {
+      return await handler(req, res);
+    } finally {
+      claim?.release();
+    }
+  };
+}
+
+const groupInPath = async (req) => req.params.id;
+const groupOfSnapshot = async (req) =>
+  (await metadataStorage.getAllSnapshots()).find(s => s.id === req.params.snapshotId)?.groupId;
+
 // Password check middleware (UI Security - protects access to SQL Parrot UI)
 async function requirePasswordAuth(req, res, next) {
-  // Skip auth for auth endpoints and health check
-  if (req.path.startsWith('/api/auth/') || req.path === '/api/health') {
+  // Express matches routes case-insensitively, so this has to as well. Comparing
+  // req.path as sent would let /API/groups through as if it were a static file.
+  const requestPath = req.path.toLowerCase();
+
+  // Skip auth for static files
+  if (!requestPath.startsWith('/api/')) {
     return next();
   }
 
-  // Skip auth for static files
-  if (!req.path.startsWith('/api/')) {
+  // An access key always gets its own narrow permissions, even when no password is set
+  const accessKey = readAccessKey(req);
+  if (accessKey) {
+    return authorizeAccessKey(accessKey, req, res, next);
+  }
+
+  // Skip auth for auth endpoints and health check
+  if (requestPath.startsWith('/api/auth/') || requestPath === '/api/health') {
     return next();
   }
 
@@ -241,6 +369,12 @@ async function getNextSequenceForGroup(groupId) {
   return metadataStorage.getNextSequence(groupId);
 }
 
+// The databases a snapshot actually covers, leaving out any that failed when it was taken
+const coveredDatabases = (snapshot) =>
+  (snapshot.databaseSnapshots || []).filter(d => d.success && d.snapshotName);
+
+const snapshotDatabaseNames = (snapshot) => coveredDatabases(snapshot).map(d => d.snapshotName);
+
 async function deleteAllSnapshots() {
   try {
     const config = await getSqlConfig();
@@ -248,7 +382,7 @@ async function deleteAllSnapshots() {
       throw new Error('No SQL Server configuration found');
     }
 
-    const pool = await sql.connect(config);
+    const pool = await openPool(config);
 
     // Get all snapshot databases
     const result = await pool.request().query(`
@@ -285,28 +419,16 @@ async function deleteGroupSnapshots(groupId) {
       return { deletedCount: 0, deletedSnapshots: [] };
     }
 
-    const config = await getSqlConfig();
-    if (!config) {
-      throw new Error('No SQL Server configuration found');
+    const target = await getGroupTarget(groupId);
+    if (!target) {
+      throw new Error('Group not found');
     }
 
-    const pool = await sql.connect(config);
-    const deletedSnapshots = [];
-
-    for (const snapshot of groupSnapshots) {
-      for (const dbSnapshot of snapshot.databaseSnapshots) {
-        try {
-          await pool.request().query(`DROP DATABASE [${dbSnapshot.snapshotName}]`);
-          deletedSnapshots.push(dbSnapshot.snapshotName);
-        } catch (error) {
-          console.error(`Error deleting snapshot ${dbSnapshot.snapshotName}:`, error.message);
-        }
-      }
-    }
-
+    const pool = await openSnapshotPool(target.config);
+    const { dropped } = await dropSnapshots(pool, groupSnapshots.flatMap(snapshotDatabaseNames));
     await pool.close();
 
-    return { deletedCount: deletedSnapshots.length, deletedSnapshots };
+    return { deletedCount: dropped.length, deletedSnapshots: dropped };
   } catch (error) {
     console.error('Error deleting group snapshots:', error);
     throw error;
@@ -359,9 +481,9 @@ async function cleanupStaleSqlMetadata() {
 
     // Clean up inaccessible snapshots (snapshots that exist in SQL Server but are broken)
     if (verification.inaccessibleSnapshots && verification.inaccessibleSnapshots.length > 0) {
-      const config = await getFreshSqlConfig();
+      const config = await getSqlConfig();
       if (config) {
-        const pool = await sql.connect(config);
+        const pool = await openPool(config);
 
         for (const snapshotName of verification.inaccessibleSnapshots) {
           try {
@@ -394,12 +516,12 @@ async function cleanupStaleSqlMetadata() {
 
 async function verifySnapshotConsistency() {
   try {
-    const config = await getFreshSqlConfig();
+    const config = await getSqlConfig();
     if (!config) {
       return { verified: true, issues: [] };
     }
 
-    const pool = await sql.connect(config);
+    const pool = await openPool(config);
 
     // Get all snapshot databases from SQL Server
     const sqlResult = await pool.request().query(`
@@ -503,12 +625,12 @@ async function cleanupOrphanedSnapshots() {
       return { cleaned: 0, orphans: [] };
     }
 
-    const config = await getFreshSqlConfig();
+    const config = await getSqlConfig();
     if (!config) {
       return { cleaned: 0, orphans: [] };
     }
 
-    const pool = await sql.connect(config);
+    const pool = await openPool(config);
     const cleanedSnapshots = [];
     const orphanedSnapshots = [];
 
@@ -551,7 +673,6 @@ async function cleanupOrphanedSnapshots() {
 }
 
 // SQL Server connection
-let sqlConfig = null;
 
 /**
  * Resolves environment variable references in profile values.
@@ -607,130 +728,71 @@ function resolveEnvVarSubstitution(value, fieldName = 'field') {
   return result;
 }
 
-async function getSqlConfig() {
-  if (!sqlConfig) {
-    try {
-      // Try to get active profile from SQLite first
-      const profile = metadataStorage.getActiveProfile();
-
-      if (profile) {
-        // Resolve environment variable substitutions in profile values
-        const resolvedHost = resolveEnvVarSubstitution(profile.host, 'host');
-        const resolvedUsername = resolveEnvVarSubstitution(profile.username, 'username');
-        const resolvedPassword = resolveEnvVarSubstitution(profile.password, 'password');
-        const resolvedTrustCert = resolveEnvVarSubstitution(
-          profile.trustCertificate?.toString() || 'true',
-          'trustCertificate'
-        );
-
-        sqlConfig = {
-          server: resolvedHost,
-          port: parseInt(profile.port) || 1433,
-          user: resolvedUsername,
-          password: resolvedPassword,
-          database: 'master',
-          options: {
-            encrypt: false,
-            trustServerCertificate: resolvedTrustCert === 'true' || resolvedTrustCert === true
-          }
-        };
-      } else {
-        // Fallback to environment variables (for backward compatibility)
-        sqlConfig = {
-          server: process.env.SQL_SERVER || 'localhost',
-          port: parseInt(process.env.SQL_PORT) || 1433,
-          user: process.env.SQL_USERNAME || '',
-          password: process.env.SQL_PASSWORD || '',
-          database: 'master',
-          options: {
-            encrypt: false,
-            trustServerCertificate: process.env.SQL_TRUST_CERTIFICATE === 'true' || true
-          }
-        };
-      }
-    } catch (error) {
-      console.error('Error getting SQL config:', error);
-      // Re-throw if it's an env var substitution error
-      if (error.message.includes('Environment variable(s) not found')) {
-        throw error;
-      }
-      // Final fallback to environment variables only
-      sqlConfig = {
-        server: process.env.SQL_SERVER || 'localhost',
-        port: parseInt(process.env.SQL_PORT) || 1433,
-        user: process.env.SQL_USERNAME || '',
-        password: process.env.SQL_PASSWORD || '',
-        database: 'master',
-        options: {
-          encrypt: false,
-          trustServerCertificate: process.env.SQL_TRUST_CERTIFICATE === 'true' || true
-        }
-      };
+function configFromProfile(profile) {
+  const trustCertificate = resolveEnvVarSubstitution(
+    profile.trustCertificate?.toString() || 'true',
+    'trustCertificate'
+  );
+  return {
+    server: resolveEnvVarSubstitution(profile.host, 'host'),
+    port: parseInt(profile.port) || 1433,
+    user: resolveEnvVarSubstitution(profile.username, 'username'),
+    password: resolveEnvVarSubstitution(profile.password, 'password'),
+    database: 'master',
+    options: {
+      encrypt: false,
+      trustServerCertificate: trustCertificate === 'true'
     }
-  }
-  return sqlConfig;
+  };
 }
 
-// Force fresh SQL config for unmanaged snapshots
-async function getFreshSqlConfig() {
-  try {
-    // Get active profile from SQLite
-    const profile = metadataStorage.getActiveProfile();
-
-    if (profile) {
-      // Resolve environment variable substitutions in profile values
-      const resolvedHost = resolveEnvVarSubstitution(profile.host, 'host');
-      const resolvedUsername = resolveEnvVarSubstitution(profile.username, 'username');
-      const resolvedPassword = resolveEnvVarSubstitution(profile.password, 'password');
-      const resolvedTrustCert = resolveEnvVarSubstitution(
-        profile.trustCertificate?.toString() || 'true',
-        'trustCertificate'
-      );
-
-      return {
-        server: resolvedHost,
-        port: parseInt(profile.port) || 1433,
-        user: resolvedUsername,
-        password: resolvedPassword,
-        database: 'master',
-        options: {
-          encrypt: false,
-          trustServerCertificate: resolvedTrustCert === 'true' || resolvedTrustCert === true
-        }
-      };
-    } else {
-      // Fallback to environment variables
-      return {
-        server: process.env.SQL_SERVER || 'localhost',
-        port: parseInt(process.env.SQL_PORT) || 1433,
-        user: process.env.SQL_USERNAME || '',
-        password: process.env.SQL_PASSWORD || '',
-        database: 'master',
-        options: {
-          encrypt: false,
-          trustServerCertificate: process.env.SQL_TRUST_CERTIFICATE === 'true' || true
-        }
-      };
+function configFromEnvironment() {
+  return {
+    server: process.env.SQL_SERVER || 'localhost',
+    port: parseInt(process.env.SQL_PORT) || 1433,
+    user: process.env.SQL_USERNAME || '',
+    password: process.env.SQL_PASSWORD || '',
+    database: 'master',
+    options: {
+      encrypt: false,
+      trustServerCertificate: true
     }
-  } catch (error) {
-    console.error('Error getting fresh SQL config:', error);
-    // Re-throw if it's an env var substitution error
-    if (error.message.includes('Environment variable(s) not found')) {
-      throw error;
-    }
-    // Final fallback to environment variables only
-    return {
-      server: process.env.SQL_SERVER || 'localhost',
-      port: parseInt(process.env.SQL_PORT) || 1433,
-      user: process.env.SQL_USERNAME || '',
-      password: process.env.SQL_PASSWORD || '',
-      database: 'master',
-      options: {
-        encrypt: false,
-        trustServerCertificate: process.env.SQL_TRUST_CERTIFICATE === 'true' || true
-      }
-    };
+  };
+}
+
+// Read every time rather than cached: a cached copy kept pointing at the previous
+// server after someone switched the active profile.
+async function getSqlConfig() {
+  const profile = metadataStorage.getActiveProfile();
+  return profile ? configFromProfile(profile) : configFromEnvironment();
+}
+
+/**
+ * Find a group and the server it lives on. A group belongs to one connection
+ * profile, so its snapshots always go to that server, whichever profile happens
+ * to be active on screen.
+ * @returns {Object|null} { group, config, snapshotPath }, or null if there is no such group
+ */
+async function getGroupTarget(groupId) {
+  const groups = await metadataStorage.getAllGroups();
+  // getAllGroups only covers the active profile
+  const group = groups.find(g => g.id === groupId) || metadataStorage.getGroupById(groupId);
+  if (!group) return null;
+
+  const profile = group.profileId
+    ? metadataStorage.getProfile(group.profileId)
+    : metadataStorage.getActiveProfile();
+  if (group.profileId && !profile) {
+    throw new Error(`The connection profile for group '${group.name}' no longer exists.`);
   }
+
+  return {
+    group,
+    config: profile ? configFromProfile(profile) : configFromEnvironment(),
+    snapshotPath: profile?.snapshotPath
+      ? resolveEnvVarSubstitution(profile.snapshotPath, 'snapshotPath')
+      : null
+  };
 }
 
 // Note: File Management API helpers removed - external file API no longer supported
@@ -767,9 +829,9 @@ app.get('/api/health', async (req, res) => {
   let sqlConnected = false;
   let sqlError = null;
   try {
-    const config = await getFreshSqlConfig();
+    const config = await getSqlConfig();
     if (config && config.user) {
-      const pool = await sql.connect(config);
+      const pool = await openPool(config);
       await pool.request().query('SELECT 1 as test');
       await pool.close();
       sqlConnected = true;
@@ -1022,6 +1084,14 @@ app.post('/api/auth/remove-password', async (req, res) => {
       return res.status(401).json(createErrorResponse('Current password is incorrect', 401));
     }
 
+    // Without a password every endpoint is open, so a key would no longer limit anything
+    if (metadataStorage.getAccessKeys().length > 0) {
+      return res.status(409).json(createErrorResponse(
+        'Access keys rely on the password. Revoke every access key before removing it.',
+        409
+      ));
+    }
+
     // Remove password
     const result = await metadataStorage.removePassword();
 
@@ -1069,7 +1139,12 @@ app.post('/api/auth/skip-password', async (req, res) => {
 app.get('/api/groups', async (req, res) => {
   try {
     // Get groups from SQL Server metadata storage
-    const groups = await metadataStorage.getAllGroups();
+    const groups = req.accessKey
+      ? req.accessKey.groupIds
+        .map(id => metadataStorage.getGroupById(id))
+        .filter(Boolean)
+        .map(({ id, name, databases }) => ({ id, name, databases }))
+      : await metadataStorage.getAllGroups();
     res.json(createSuccessResponse({ groups }));
   } catch (error) {
     console.error('Error reading groups:', error);
@@ -1169,7 +1244,7 @@ app.post('/api/groups', async (req, res) => {
 });
 
 // Update a group
-app.put('/api/groups/:id', async (req, res) => {
+app.put('/api/groups/:id', holdingGroup('changing the group', groupInPath, async (req, res) => {
   try {
     const { id } = req.params;
     const { name, databases, deleteSnapshots = false, profileId } = req.body;
@@ -1282,10 +1357,10 @@ app.put('/api/groups/:id', async (req, res) => {
       500
     ));
   }
-});
+}));
 
 // Delete a group
-app.delete('/api/groups/:id', async (req, res) => {
+app.delete('/api/groups/:id', holdingGroup('deleting the group', groupInPath, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -1415,7 +1490,7 @@ app.delete('/api/groups/:id', async (req, res) => {
       500
     ));
   }
-});
+}));
 
 // Get operation history
 app.get('/api/history', async (req, res) => {
@@ -1754,7 +1829,7 @@ app.post('/api/test-connection', async (req, res) => {
       });
     }
 
-    const pool = await sql.connect(config);
+    const pool = await openPool(config);
 
     // Test basic connection and get SQL Server version
     const versionResult = await pool.request().query('SELECT @@VERSION as version');
@@ -1801,7 +1876,7 @@ app.get('/api/databases', async (req, res) => {
       return res.status(400).json({ error: 'No SQL Server configuration found' });
     }
 
-    const pool = await sql.connect(config);
+    const pool = await openPool(config);
 
     // Get user databases (exclude system databases, snapshots, and sqlparrot metadata database)
     const result = await pool.request().query(`
@@ -1872,7 +1947,7 @@ app.get('/api/metadata/test', async (req, res) => {
       return res.status(400).json(createErrorResponse('No SQL Server configuration found'));
     }
 
-    const pool = await sql.connect(config);
+    const pool = await openPool(config);
 
     // Test basic connection
     await pool.request().query('SELECT 1 as test');
@@ -1948,7 +2023,7 @@ app.post('/api/metadata/sync', async (req, res) => {
       return res.status(400).json(createErrorResponse('No SQL Server configuration found'));
     }
 
-    const pool = await sql.connect(config);
+    const pool = await openPool(config);
     const syncResult = await metadataStorage.performSync(pool);
     await pool.close();
 
@@ -1990,7 +2065,7 @@ app.post('/api/snapshots/verify', async (req, res) => {
 });
 
 // Clean up orphaned snapshots based on verification
-app.post('/api/snapshots/cleanup-orphaned', async (req, res) => {
+app.post('/api/snapshots/cleanup-orphaned', serverWide('a cleanup', async (req, res) => {
   try {
     const cleanup = await cleanupOrphanedSnapshots();
 
@@ -2006,10 +2081,10 @@ app.post('/api/snapshots/cleanup-orphaned', async (req, res) => {
     console.error('Error cleaning up orphaned snapshots:', error);
     res.status(500).json({ success: false, message: error.message });
   }
-});
+}));
 
 // Clean up stale SQL metadata
-app.post('/api/snapshots/cleanup-metadata', async (req, res) => {
+app.post('/api/snapshots/cleanup-metadata', serverWide('a cleanup', async (req, res) => {
   try {
     const cleanup = await cleanupStaleSqlMetadata();
 
@@ -2025,10 +2100,10 @@ app.post('/api/snapshots/cleanup-metadata', async (req, res) => {
     console.error('Error cleaning up stale SQL metadata:', error);
     res.status(500).json({ success: false, message: error.message });
   }
-});
+}));
 
 // Clean up all existing snapshots (migration endpoint)
-app.post('/api/snapshots/cleanup', async (req, res) => {
+app.post('/api/snapshots/cleanup', serverWide('a cleanup', async (req, res) => {
   try {
     const deletedSnapshots = await deleteAllSnapshots();
 
@@ -2046,7 +2121,7 @@ app.post('/api/snapshots/cleanup', async (req, res) => {
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
-});
+}));
 
 // Test endpoint to validate snapshot integrity with different methods
 app.get('/api/test/snapshot-validation/:snapshotName', async (req, res) => {
@@ -2054,7 +2129,7 @@ app.get('/api/test/snapshot-validation/:snapshotName', async (req, res) => {
 
   try {
     const config = await getSqlConfig();
-    const pool = await sql.connect(config);
+    const pool = await openPool(config);
 
     const results = {
       snapshotName,
@@ -2134,7 +2209,7 @@ app.get('/api/test/dbcc-all-snapshots', async (req, res) => {
 
   try {
     const config = await getSqlConfig();
-    const pool = await sql.connect(config);
+    const pool = await openPool(config);
 
     // Get all snapshot databases
     const dbResult = await pool.request().query(`
@@ -2200,7 +2275,7 @@ app.get('/api/test/dbcc-all-snapshots', async (req, res) => {
 });
 
 // Delete a specific snapshot (valid snapshots only)
-app.delete('/api/snapshots/:snapshotId', async (req, res) => {
+app.delete('/api/snapshots/:snapshotId', holdingGroup('removing a snapshot', groupOfSnapshot, async (req, res) => {
   try {
     const { snapshotId } = req.params;
 
@@ -2212,28 +2287,30 @@ app.delete('/api/snapshots/:snapshotId', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Snapshot not found' });
     }
 
-    // Capture group name BEFORE any destructive operations (group may still exist)
-    const groups = await metadataStorage.getAllGroups();
-    const group = groups.find(g => g.id === snapshot.groupId);
-    const groupName = group?.name;
+    const target = await getGroupTarget(snapshot.groupId);
+    const groupName = target?.group.name;
 
-    const config = await getSqlConfig();
-    const pool = await sql.connect(config);
-
-    // Drop all snapshot databases for this snapshot
-    const droppedDatabases = [];
-    for (const dbSnapshot of snapshot.databaseSnapshots) {
-      if (dbSnapshot.success && dbSnapshot.snapshotName) {
-        try {
-          await pool.request().query(`DROP DATABASE [${dbSnapshot.snapshotName}]`);
-          droppedDatabases.push(dbSnapshot.snapshotName);
-        } catch (error) {
-          console.error(`Failed to drop snapshot database ${dbSnapshot.snapshotName}: ${error.message}`);
-        }
-      }
+    if (req.accessKey && metadataStorage.getGroupError(snapshot.groupId)?.failed) {
+      return res.status(409).json({
+        success: false,
+        error: `Group '${groupName}' was left partly restored, and its snapshot is the way back. Restore it first.`
+      });
     }
 
-    await pool.close();
+    const startedAt = Date.now();
+    const pool = await openSnapshotPool(target?.config ?? await getSqlConfig());
+    let droppedDatabases;
+    try {
+      const { dropped, failed } = await dropSnapshots(pool, snapshotDatabaseNames(snapshot));
+      if (failed.length > 0) {
+        // Keep the record, or the snapshot would linger untracked and block later restores
+        const message = `Could not remove ${failed.length} of the snapshot's databases: ${failed.map(f => `${f.snapshotName}: ${f.error}`).join('; ')}`;
+        return res.status(500).json({ success: false, error: message, message });
+      }
+      droppedDatabases = dropped;
+    } finally {
+      await pool.close();
+    }
 
     // Remove snapshot from SQL metadata storage
     const deleteResult = await metadataStorage.deleteSnapshot(snapshotId);
@@ -2247,6 +2324,8 @@ app.delete('/api/snapshots/:snapshotId', async (req, res) => {
     // Log to history (groupName captured before delete)
     await addToHistory({
       type: 'delete_snapshot',
+      ...accessKeyAttribution(req),
+      durationMs: Date.now() - startedAt,
       groupName: groupName ?? snapshot.groupName,
       snapshotName: snapshot.displayName,
       snapshotId: snapshot.id,
@@ -2265,6 +2344,34 @@ app.delete('/api/snapshots/:snapshotId', async (req, res) => {
     console.error('Error deleting snapshot:', error);
     res.status(500).json({ success: false, message: error.message });
   }
+}));
+
+const accessKeyAttribution = (req) => (req.accessKey ? { accessKeyName: req.accessKey.name } : {});
+
+/**
+ * SQL Server will only restore a database when the target is its one remaining
+ * snapshot. Sort the others into those this group owns, which a rollback removes,
+ * and those it must leave alone, which block the rollback.
+ */
+async function findOtherSnapshots(pool, snapshot) {
+  const existing = await listSnapshotsOf(pool, coveredDatabases(snapshot).map(d => d.database));
+  const targetNames = new Set(snapshotDatabaseNames(snapshot));
+  const groupNames = new Set(
+    (await metadataStorage.getAllSnapshots())
+      .filter(s => s.groupId === snapshot.groupId)
+      .flatMap(snapshotDatabaseNames)
+  );
+  const others = existing.filter(row => !targetNames.has(row.snapshot_name));
+  return {
+    existingNames: new Set(existing.map(row => row.snapshot_name)),
+    ownNames: others.filter(row => groupNames.has(row.snapshot_name)).map(row => row.snapshot_name),
+    external: others.filter(row => !groupNames.has(row.snapshot_name))
+  };
+}
+
+const describeExternal = (external) => ({
+  externalSnapshots: external.map(s => ({ snapshotName: s.snapshot_name, sourceDatabase: s.source_db })),
+  dropCommands: external.map(s => `DROP DATABASE [${s.snapshot_name.replace(/]/g, ']]')}];`)
 });
 
 // Pre-check for external snapshots before rollback
@@ -2279,53 +2386,17 @@ app.get('/api/snapshots/:snapshotId/check-external', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Snapshot not found' });
     }
 
-    const config = await getSqlConfig();
-    const pool = await sql.connect(config);
+    const target = await getGroupTarget(snapshot.groupId);
+    const pool = await openPool(target?.config ?? await getSqlConfig());
+    let external;
+    try {
+      ({ external } = await findOtherSnapshots(pool, snapshot));
+    } finally {
+      await pool.close();
+    }
 
-    const sourceDatabaseNames = snapshot.databaseSnapshots
-      .filter(dbSnapshot => dbSnapshot.success)
-      .map(dbSnapshot => dbSnapshot.database);
-
-    // Get all SQL Parrot snapshot names from metadata to identify external snapshots
-    const allMetadataSnapshots = await metadataStorage.getAllSnapshots();
-    const sqlParrotSnapshotNames = new Set();
-    allMetadataSnapshots.forEach(s => {
-      if (s.databaseSnapshots) {
-        s.databaseSnapshots.forEach(dbSnap => {
-          if (dbSnap.snapshotName) {
-            sqlParrotSnapshotNames.add(dbSnap.snapshotName);
-          }
-        });
-      }
-    });
-
-    const allSnapshotsResult = await pool.request().query(`
-      SELECT d.name as snapshot_name, DB_NAME(d.source_database_id) as source_db
-      FROM sys.databases d
-      WHERE d.source_database_id IS NOT NULL
-      AND (${sourceDatabaseNames.map(db => `d.source_database_id = DB_ID('${db}')`).join(' OR ')})
-    `);
-
-    await pool.close();
-
-    // Filter to find truly external snapshots (not in our metadata)
-    const externalSnapshotsFound = allSnapshotsResult.recordset.filter(
-      row => !sqlParrotSnapshotNames.has(row.snapshot_name)
-    );
-
-    if (externalSnapshotsFound.length > 0) {
-      const externalSnapshots = externalSnapshotsFound;
-      const dropCommands = externalSnapshots.map(s => `DROP DATABASE [${s.snapshot_name}];`);
-
-      return res.json({
-        success: true,
-        hasExternalSnapshots: true,
-        externalSnapshots: externalSnapshots.map(s => ({
-          snapshotName: s.snapshot_name,
-          sourceDatabase: s.source_db
-        })),
-        dropCommands: dropCommands
-      });
+    if (external.length > 0) {
+      return res.json({ success: true, hasExternalSnapshots: true, ...describeExternal(external) });
     }
 
     res.json({ success: true, hasExternalSnapshots: false });
@@ -2336,7 +2407,16 @@ app.get('/api/snapshots/:snapshotId/check-external', async (req, res) => {
 });
 
 // Rollback to a specific snapshot
-app.post('/api/snapshots/:snapshotId/rollback', async (req, res) => {
+//
+// `databasesChanged` in every failure answers the question a caller has to ask next:
+// false means nothing was touched, true means some databases may have been restored
+// and others not, so the group is not in a known state until a retry succeeds.
+app.post('/api/snapshots/:snapshotId/rollback', holdingGroup('restoring a snapshot', groupOfSnapshot, async (req, res) => {
+  let pool;
+  let databasesChanged = false;
+  const fail = (status, message, extra = {}) =>
+    res.status(status).json({ success: false, error: message, message, databasesChanged, ...extra });
+
   try {
     const { snapshotId } = req.params;
 
@@ -2345,455 +2425,215 @@ app.post('/api/snapshots/:snapshotId/rollback', async (req, res) => {
     const snapshot = snapshots.find(s => s.id === snapshotId);
 
     if (!snapshot) {
-      return res.status(404).json({ success: false, message: 'Snapshot not found' });
+      return fail(404, 'Snapshot not found');
     }
 
-    const config = await getSqlConfig();
-    const pool = await sql.connect(config);
+    const target = await getGroupTarget(snapshot.groupId);
+    if (!target) {
+      return fail(404, 'The group this snapshot belongs to no longer exists');
+    }
+    const { group } = target;
 
-    // Pre-check: Look for external snapshots that would block the rollback
-    // SQL Server requires ALL snapshots on a database to be dropped before restoring
-    const sourceDatabaseNames = snapshot.databaseSnapshots
-      .filter(dbSnapshot => dbSnapshot.success)
-      .map(dbSnapshot => dbSnapshot.database);
+    // Keeping the snapshot lets the next restore go back to the very same one, which is
+    // what repeated test runs need. Someone at the screen gets the older behavior:
+    // the snapshot is used up and an "Automatic" one takes its place.
+    const keepSnapshot = typeof req.body?.keepSnapshot === 'boolean' ? req.body.keepSnapshot : Boolean(req.accessKey);
 
-    // Get all SQL Parrot snapshot names from metadata to identify external snapshots
-    const allMetadataSnapshots = await metadataStorage.getAllSnapshots();
-    const sqlParrotSnapshotNames = new Set();
-    allMetadataSnapshots.forEach(s => {
-      if (s.databaseSnapshots) {
-        s.databaseSnapshots.forEach(dbSnap => {
-          if (dbSnap.snapshotName) {
-            sqlParrotSnapshotNames.add(dbSnap.snapshotName);
-          }
-        });
-      }
-    });
+    // A request can override the auto-create checkpoint setting for this action
+    const settingsResult = await metadataStorage.getSettings();
+    const settings = settingsResult.success && settingsResult.settings ? settingsResult.settings : {};
+    const autoCreateCheckpoint = !keepSnapshot && ((typeof req.body?.autoCreateCheckpoint === 'boolean')
+      ? req.body.autoCreateCheckpoint
+      : (settings.autoCreateCheckpoint ?? true));
 
-    const allSnapshotsResult = await pool.request().query(`
-      SELECT d.name as snapshot_name, DB_NAME(d.source_database_id) as source_db
-      FROM sys.databases d
-      WHERE d.source_database_id IS NOT NULL
-      AND (${sourceDatabaseNames.map(db => `d.source_database_id = DB_ID('${db}')`).join(' OR ')})
-    `);
+    // Everything that can be refused is checked before any database is touched
+    if (autoCreateCheckpoint && !target.snapshotPath) {
+      return fail(400, 'No snapshot path configured in the connection profile. Please configure a snapshot path in your profile settings.');
+    }
 
-    // Filter to find truly external snapshots (not in our metadata)
-    const externalSnapshotsFound = allSnapshotsResult.recordset.filter(
-      row => !sqlParrotSnapshotNames.has(row.snapshot_name)
-    );
+    const covered = coveredDatabases(snapshot);
+    if (covered.length === 0) {
+      return fail(409, `Snapshot "${snapshot.displayName}" does not contain any databases.`);
+    }
+    const uncovered = group.databases.filter(db => !covered.some(d => d.database === db));
+    if (req.accessKey && uncovered.length > 0) {
+      return fail(409, `Snapshot "${snapshot.displayName}" does not cover ${uncovered.join(', ')}, so the group would be left half restored.`);
+    }
 
-    if (externalSnapshotsFound.length > 0) {
-      const externalSnapshots = externalSnapshotsFound;
-      const dropCommands = externalSnapshots.map(s => `DROP DATABASE [${s.snapshot_name}];`);
+    pool = await openSnapshotPool(target.config);
+    const { existingNames, ownNames, external } = await findOtherSnapshots(pool, snapshot);
 
-      await pool.close();
-      return res.status(409).json({
-        success: false,
-        message: 'External snapshots detected',
-        error: 'Cannot discard changes: external snapshots exist on the target databases. SQL Server requires all snapshots to be removed before restoring.',
-        externalSnapshots: externalSnapshots.map(s => ({
-          snapshotName: s.snapshot_name,
-          sourceDatabase: s.source_db
-        })),
-        dropCommands: dropCommands,
+    if (external.length > 0) {
+      return fail(409, 'Cannot discard changes: external snapshots exist on the target databases. SQL Server requires all snapshots to be removed before restoring.', {
+        ...describeExternal(external),
         hint: 'Remove these snapshots manually using the SQL commands provided, then retry the rollback.'
       });
     }
 
-    // Step 1: Drop ALL snapshot databases for OUR GROUP AND SOURCE DATABASES EXCEPT the target
-    // This ensures complete cleanup while preserving the target snapshot for restore
-    const droppedSnapshots = [];
-
-    try {
-      // Get snapshot databases that match our group's naming pattern AND our source databases
-      // Pattern is {cleanGroupName}_{hash}_{database} based on generateSnapshotId()
-      const groups = await metadataStorage.getAllGroups();
-      const snapshotGroup = groups.find(g => g.id === snapshot.groupId);
-      const cleanGroupName = snapshotGroup?.name?.toLowerCase().replace(/[^a-z0-9]/g, '') || '';
-      const snapshotPattern = cleanGroupName ? `${cleanGroupName}_%` : 'sf_%';
-
-
-      const groupSnapshotsResult = await pool.request().query(`
-        SELECT name, source_database_id
-        FROM sys.databases
-        WHERE source_database_id IS NOT NULL
-        AND name LIKE '${snapshotPattern}'
-        AND (${sourceDatabaseNames.map(db => `source_database_id = DB_ID('${db}')`).join(' OR ')})
-      `);
-
-
-      // Get target snapshot names to preserve them
-      const targetSnapshotNames = new Set();
-      snapshot.databaseSnapshots.forEach(dbSnapshot => {
-        if (dbSnapshot.success && dbSnapshot.snapshotName) {
-          targetSnapshotNames.add(dbSnapshot.snapshotName);
-        }
-      });
-
-      console.log(`[Rollback] Target snapshots to preserve: ${Array.from(targetSnapshotNames).join(', ')}`);
-      console.log(`[Rollback] Found ${groupSnapshotsResult.recordset.length} snapshots matching pattern '${snapshotPattern}'`);
-
-      // Drop ALL snapshot databases for our group and source databases EXCEPT the target ones
-      for (const snapshotDb of groupSnapshotsResult.recordset) {
-        if (!targetSnapshotNames.has(snapshotDb.name)) {
-          try {
-            console.log(`[Rollback] Dropping snapshot: ${snapshotDb.name}`);
-            await pool.request().query(`DROP DATABASE [${snapshotDb.name}]`);
-            droppedSnapshots.push(snapshotDb.name);
-          } catch (error) {
-            console.error(`Failed to drop group+source snapshot database ${snapshotDb.name}: ${error.message}`);
-          }
-        } else {
-          console.log(`[Rollback] Preserving target snapshot: ${snapshotDb.name}`);
-        }
-      }
-    } catch (error) {
-      console.error(`Error getting group+source snapshot databases: ${error.message}`);
-    }
-
-    // Step 2: Restore each database to the target snapshot state
-    // The target snapshot will be automatically removed by SQL Server during restore
-    const rolledBackDatabases = [];
-    const failedRollbacks = [];
-
-    for (const dbSnapshot of snapshot.databaseSnapshots) {
-      if (dbSnapshot.success && dbSnapshot.snapshotName) {
-        try {
-          const sourceDbName = dbSnapshot.database;
-
-          // Check if the snapshot database exists before attempting restore
-          const snapshotExists = await pool.request().query(`
-            SELECT name FROM sys.databases WHERE name = '${dbSnapshot.snapshotName}'
-          `);
-
-          if (snapshotExists.recordset.length === 0) {
-            // Check if it was accidentally dropped - list all snapshots for this database
-            const allSnapshotsForDb = await pool.request().query(`
-              SELECT d.name as snapshot_name, DB_NAME(d.source_database_id) as source_db
-              FROM sys.databases d
-              WHERE d.source_database_id = DB_ID('${sourceDbName}')
-            `);
-            const existingSnapshots = allSnapshotsForDb.recordset.map(r => r.snapshot_name);
-            throw new Error(`Snapshot database '${dbSnapshot.snapshotName}' does not exist. Existing snapshots for this database: ${existingSnapshots.length > 0 ? existingSnapshots.join(', ') : 'none'}`);
-          }
-
-          // Comprehensive connection cleanup and restore
-
-          // Step 1: Kill all active connections to the database
-          try {
-            await pool.request().query(`
-              DECLARE @sql NVARCHAR(MAX) = '';
-              SELECT @sql = @sql + 'KILL ' + CAST(session_id AS NVARCHAR(10)) + '; '
-              FROM sys.dm_exec_sessions
-              WHERE database_id = DB_ID('${sourceDbName}') AND session_id != @@SPID;
-              IF @sql != '' EXEC sp_executesql @sql;
-            `);
-          } catch (killError) {
-            console.warn(`Could not kill connections to ${sourceDbName}: ${killError.message}`);
-          }
-
-          // Step 2: Set database to single user mode with immediate rollback
-          try {
-            await pool.request().query(`
-              ALTER DATABASE [${sourceDbName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE
-            `);
-          } catch (singleUserError) {
-            console.warn(`Could not set single user mode for ${sourceDbName}: ${singleUserError.message}`);
-          }
-
-          // Step 3: Check database state before restore
-          try {
-            const dbStateResult = await pool.request().query(`
-              SELECT state_desc FROM sys.databases WHERE name = '${sourceDbName}'
-            `);
-            const dbState = dbStateResult.recordset[0]?.state_desc;
-
-            // If database is in RESTORING state, try to recover it first
-            if (dbState === 'RESTORING') {
-              try {
-                await pool.request().query(`RESTORE DATABASE [${sourceDbName}] WITH RECOVERY`);
-              } catch (recoveryError) {
-                console.warn(`Could not recover database: ${recoveryError.message}`);
-              }
-            }
-          } catch (stateError) {
-            console.warn(`Could not check database state: ${stateError.message}`);
-          }
-
-          // Step 4: Restore database from snapshot using proper SQL Server command
-          // This restores the ENTIRE database state (all tables, schema, procedures, etc.)
-          // Note: SQL Server automatically deletes the snapshot after successful restore
-          try {
-
-            await pool.request().query(`
-              RESTORE DATABASE [${sourceDbName}] FROM DATABASE_SNAPSHOT = '${dbSnapshot.snapshotName}'
-            `);
-
-
-          } catch (restoreError) {
-            console.error(`Failed to restore database from snapshot: ${restoreError.message}`);
-            throw restoreError;
-          }
-
-          // Step 5: Restore multi-user access
-          try {
-            await pool.request().query(`
-              ALTER DATABASE [${sourceDbName}] SET MULTI_USER
-            `);
-          } catch (multiUserError) {
-            console.warn(`Could not restore multi-user access to ${sourceDbName}: ${multiUserError.message}`);
-          }
-
-          rolledBackDatabases.push(sourceDbName);
-        } catch (error) {
-          console.error(`Failed to rollback database ${dbSnapshot.database}: ${error.message}`);
-          failedRollbacks.push({
-            database: dbSnapshot.database,
-            snapshotName: dbSnapshot.snapshotName,
-            error: error.message
-          });
-        }
-      }
-    }
-
-    // If any rollbacks failed, return an error
-    if (failedRollbacks.length > 0) {
-      await pool.close();
-      return res.status(500).json({
-        success: false,
-        message: `Discard changes failed for ${failedRollbacks.length} database(s)`,
-        failedRollbacks: failedRollbacks,
-        rolledBackDatabases: rolledBackDatabases.length
+    const missing = covered.filter(d => !existingNames.has(d.snapshotName));
+    if (missing.length > 0) {
+      return fail(409, `Cannot discard changes: ${missing.map(d => d.snapshotName).join(', ')} no longer exists on SQL Server. Nothing was changed.`, {
+        failedRollbacks: missing.map(d => ({
+          database: d.database,
+          snapshotName: d.snapshotName,
+          error: `Snapshot database '${d.snapshotName}' does not exist`
+        }))
       });
     }
 
-    // Step 3: Clean up any remaining snapshot databases for our group and source databases (in case SQL Server didn't auto-remove them)
-    try {
-      // Get our source database names
-      const sourceDatabaseNames = snapshot.databaseSnapshots
-        .filter(dbSnapshot => dbSnapshot.success)
-        .map(dbSnapshot => dbSnapshot.database);
-
-      // Use same pattern as initial cleanup
-      const groupsForCleanup = await metadataStorage.getAllGroups();
-      const snapshotGroupForCleanup = groupsForCleanup.find(g => g.id === snapshot.groupId);
-      const cleanGroupNameForCleanup = snapshotGroupForCleanup?.name?.toLowerCase().replace(/[^a-z0-9]/g, '') || '';
-      const cleanupPattern = cleanGroupNameForCleanup ? `${cleanGroupNameForCleanup}_%` : 'sf_%';
-
-      const remainingGroupSnapshotsResult = await pool.request().query(`
-        SELECT name, source_database_id
-        FROM sys.databases
-        WHERE source_database_id IS NOT NULL
-        AND name LIKE '${cleanupPattern}'
-        AND (${sourceDatabaseNames.map(db => `source_database_id = DB_ID('${db}')`).join(' OR ')})
-      `);
-
-      if (remainingGroupSnapshotsResult.recordset.length > 0) {
-
-        for (const remainingSnapshot of remainingGroupSnapshotsResult.recordset) {
-          try {
-            await pool.request().query(`DROP DATABASE [${remainingSnapshot.name}]`);
-            droppedSnapshots.push(remainingSnapshot.name);
-          } catch (error) {
-            console.error(`Failed to cleanup remaining group+source snapshot database ${remainingSnapshot.name}: ${error.message}`);
-          }
-        }
-      }
-    } catch (error) {
-      console.error(`Error checking for remaining group+source snapshots: ${error.message}`);
+    const removal = await dropSnapshots(pool, ownNames);
+    if (removal.failed.length > 0) {
+      return fail(500, `Could not remove other snapshots of this group, so no database was restored: ${removal.failed.map(f => `${f.snapshotName}: ${f.error}`).join('; ')}`);
     }
 
-    await pool.close();
+    // Recorded before starting, so a crash halfway still leaves the group marked failed
+    const startedAt = Date.now();
+    metadataStorage.setGroupError(group.id, 'A restore was interrupted before it finished. Restore the group again.', { failed: true });
+    databasesChanged = true;
+    const { restored, failed, unusable } = await restoreSnapshotSet(pool, covered);
 
-    // Step 4: Remove all snapshots from metadata (all snapshots have been cleaned up)
-    // Delete all snapshots for this group from SQL metadata storage
-    const allSnapshots = await metadataStorage.getAllSnapshots();
-    const groupSnapshots = allSnapshots.filter(s => s.groupId === snapshot.groupId);
+    if (failed.length > 0 || unusable.length > 0) {
+      const problems = [
+        failed.length > 0 && `Discard changes failed for ${failed.map(f => f.database).join(', ')}.`,
+        restored.length > 0 && `Already restored: ${restored.join(', ')}.`,
+        unusable.length > 0 && `Not usable right now: ${unusable.map(u => `${u.database} (${u.state}, ${u.access})`).join(', ')}.`,
+        'The group is not in a known state. The snapshot is still there, so you can run this again.',
+        failed.length > 0 && `SQL Server said: ${failed.map(f => `${f.database}: ${f.error}`).join('; ')}`
+      ].filter(Boolean).join(' ');
+      metadataStorage.setGroupError(group.id, problems, { failed: true });
 
-    for (const groupSnapshot of groupSnapshots) {
-      await metadataStorage.deleteSnapshot(groupSnapshot.id);
-    }
-
-    // Step 4: Create a new checkpoint snapshot after restore (if enabled)
-    
-    // Check if auto-create checkpoint is enabled (request body overrides setting for this action)
-    const settingsResult = await metadataStorage.getSettings();
-    const settings = settingsResult.success && settingsResult.settings ? settingsResult.settings : {};
-    const autoCreateCheckpoint = (typeof req.body?.autoCreateCheckpoint === 'boolean')
-      ? req.body.autoCreateCheckpoint
-      : (settings.autoCreateCheckpoint ?? true);
-
-    // Get the group details for creating the checkpoint
-    const groups = await metadataStorage.getAllGroups();
-    const group = groups.find(g => g.id === snapshot.groupId);
-
-    if (!group) {
-      console.error('Group not found for checkpoint creation');
-      return res.json({
-        success: true,
-        message: `Discarded changes — restored to snapshot "${snapshot.displayName}". All snapshots have been removed.`,
-        rolledBackDatabases: rolledBackDatabases.length,
-        droppedSnapshots: droppedSnapshots.length,
-        checkpointCreated: false,
-        note: "Group not found for checkpoint creation"
-      });
-    }
-
-    // Only create checkpoint if autoCreateCheckpoint is enabled
-    if (!autoCreateCheckpoint) {
-      // Log restore operation to history (group is looked up before any destructive operations)
       await addToHistory({
-        type: 'restore_snapshot',
+        type: 'restore_snapshot_failed',
+        ...accessKeyAttribution(req),
         groupName: group.name,
         snapshotName: snapshot.displayName,
         snapshotId: snapshot.id,
-        rolledBackDatabases: rolledBackDatabases,
-        droppedSnapshots: droppedSnapshots.length,
-        results: rolledBackDatabases.map(db => ({ database: db, success: true }))
+        durationMs: Date.now() - startedAt,
+        results: [
+          ...restored.map(database => ({ database, success: true })),
+          ...failed.map(({ database, error }) => ({ database, error, success: false }))
+        ]
       });
-
-      return res.json({
-        success: true,
-        message: `Discarded changes — restored to snapshot "${snapshot.displayName}". All snapshots have been removed.`,
-        rolledBackDatabases: rolledBackDatabases.length,
-        droppedSnapshots: droppedSnapshots.length,
-        checkpointCreated: false,
-        note: "Auto-create checkpoint is disabled"
-      });
-    }
-
-    // Create checkpoint snapshot using the same logic as regular snapshot creation
-    const checkpointDisplayName = `Automatic - ${new Date().toLocaleString()}`;
-    // Use group.name instead of snapshot.groupName (which may be undefined)
-    const checkpointId = generateSnapshotId(group.name, checkpointDisplayName);
-
-    // Reconnect to database for checkpoint creation
-    const checkpointPool = await sql.connect(config);
-    const checkpointDatabaseSnapshots = [];
-    const checkpointResults = [];
-
-    // Get snapshot path from active profile with env var substitution
-    const checkpointProfile = metadataStorage.getActiveProfile();
-    if (!checkpointProfile || !checkpointProfile.snapshotPath) {
-      return res.status(400).json({
-        success: false,
-        error: 'No snapshot path configured in active profile. Please configure a snapshot path in your profile settings.'
+      return fail(500, problems, {
+        failedRollbacks: failed,
+        unusableDatabases: unusable,
+        rolledBackDatabases: restored.length,
+        restoredDatabases: restored
       });
     }
-    const snapshotBasePath = resolveEnvVarSubstitution(checkpointProfile.snapshotPath, 'snapshotPath');
 
-    for (const database of group.databases) {
-      try {
-        const fullSnapshotName = `${checkpointId}_${database}`;
-        const snapshotPath = `${snapshotBasePath}/${fullSnapshotName}.ss`;
+    metadataStorage.clearGroupError(group.id);
 
-        // Get database files (exclude log files - only data files allowed in snapshots)
-        const dbFiles = await checkpointPool.request().query(`
-          SELECT name, physical_name
-          FROM sys.master_files
-          WHERE database_id = DB_ID('${database}')
-          AND type = 0  -- Only data files (type 0), exclude log files (type 1)
-        `);
+    // The target snapshots survive the restore, so unless they are wanted, remove them
+    const targetNames = snapshotDatabaseNames(snapshot);
+    const targetRemoval = await dropSnapshots(pool, keepSnapshot ? [] : targetNames);
+    const keptNames = new Set(keepSnapshot ? targetNames : targetRemoval.failed.map(f => f.snapshotName));
+    const droppedSnapshots = ownNames.length + targetRemoval.dropped.length;
 
-        if (dbFiles.recordset.length === 0) {
-          throw new Error(`No data files found for database '${database}'. Cannot create checkpoint snapshot.`);
-        }
-
-        let fileList = '';
-        for (const file of dbFiles.recordset) {
-          const physicalFileName = `${snapshotPath.replace('.ss', `_${file.name}.ss`)}`;
-          fileList += `(NAME = '${file.name}', FILENAME = '${physicalFileName}'),`;
-        }
-        fileList = fileList.slice(0, -1); // Remove trailing comma
-
-        await checkpointPool.request().query(`
-          CREATE DATABASE [${fullSnapshotName}]
-          ON ${fileList}
-          AS SNAPSHOT OF [${database}]
-        `);
-
-        checkpointDatabaseSnapshots.push({
-          database,
-          snapshotName: fullSnapshotName,
-          success: true
-        });
-
-        checkpointResults.push({ database, snapshotName: fullSnapshotName, success: true });
-      } catch (dbError) {
-        checkpointDatabaseSnapshots.push({
-          database,
-          error: dbError.message,
-          success: false
-        });
-        checkpointResults.push({ database, error: dbError.message, success: false });
-        console.error(`Failed to create checkpoint snapshot for database ${database}: ${dbError.message}`);
+    // Forget the snapshots that are gone. One that could not be dropped stays listed.
+    for (const groupSnapshot of snapshots.filter(s => s.groupId === snapshot.groupId)) {
+      if (!snapshotDatabaseNames(groupSnapshot).some(name => keptNames.has(name))) {
+        await metadataStorage.deleteSnapshot(groupSnapshot.id);
       }
     }
 
-    await checkpointPool.close();
+    await addToHistory({
+      type: 'restore_snapshot',
+      ...accessKeyAttribution(req),
+      groupName: group.name,
+      snapshotName: snapshot.displayName,
+      snapshotId: snapshot.id,
+      rolledBackDatabases: restored,
+      droppedSnapshots,
+      durationMs: Date.now() - startedAt,
+      results: restored.map(db => ({ database: db, success: true }))
+    });
 
-    // Create the checkpoint snapshot metadata (group looked up before any destructive operations)
-    const checkpointSnapshot = {
+    const outcome = {
+      rolledBackDatabases: restored.length,
+      restoredDatabases: restored,
+      droppedSnapshots,
+      checkpointCreated: false
+    };
+    const message = `Discarded changes — restored to snapshot "${snapshot.displayName}".`;
+
+    if (keepSnapshot) {
+      return res.json({
+        success: true,
+        message: `${message} The snapshot was kept, so you can restore to it again.`,
+        ...outcome,
+        snapshotKept: true
+      });
+    }
+
+    if (!autoCreateCheckpoint) {
+      return res.json({
+        success: true,
+        message: `${message} All snapshots have been removed.`,
+        ...outcome,
+        note: 'Auto-create checkpoint is disabled'
+      });
+    }
+
+    // Create a new checkpoint at the restored state
+    const checkpointDisplayName = `Automatic - ${new Date().toLocaleString()}`;
+    const checkpointId = generateSnapshotId(group.name, checkpointDisplayName);
+    const checkpoint = await createSnapshotSet(pool, {
+      databases: group.databases,
+      snapshotId: checkpointId,
+      basePath: target.snapshotPath
+    });
+
+    if (checkpoint.failed.length > 0) {
+      const warning = `The databases were restored, but the new automatic snapshot failed: ${checkpoint.failed.map(f => `${f.database}: ${f.error}`).join('; ')}`;
+      console.error(warning);
+      return res.json({ success: true, message: `${message} ${warning}`, ...outcome, checkpointError: warning });
+    }
+
+    const sequence = await getNextSequenceForGroup(group.id);
+    await metadataStorage.addSnapshot({
       id: checkpointId,
       groupId: snapshot.groupId,
       groupName: group.name,
       displayName: checkpointDisplayName,
-      sequence: 1, // Reset sequence numbering
+      sequence,
       createdAt: new Date().toISOString(),
       databaseCount: group.databases.length,
-      databaseSnapshots: checkpointDatabaseSnapshots
-    };
-
-    // Add checkpoint to SQL metadata storage
-    const checkpointResult = await metadataStorage.addSnapshot(checkpointSnapshot);
-    if (!checkpointResult.success) {
-      console.error(`❌ Failed to add checkpoint to metadata: ${checkpointResult.error}`);
-    }
-
-    // Log restore operation to history (group looked up before any destructive operations)
-    await addToHistory({
-      type: 'restore_snapshot',
-      groupName: group.name,
-      snapshotName: snapshot.displayName,
-      snapshotId: snapshot.id,
-      rolledBackDatabases: rolledBackDatabases,
-      droppedSnapshots: droppedSnapshots.length,
-      results: rolledBackDatabases.map(db => ({ database: db, success: true }))
+      databaseSnapshots: checkpoint.results
     });
 
-    // Log checkpoint creation to history (group looked up before any destructive operations)
-    await metadataStorage.addHistory({
+    await addToHistory({
       type: 'create_automatic_checkpoint',
+      ...accessKeyAttribution(req),
       groupName: group.name,
       originalSnapshotName: snapshot.displayName,
       checkpointSnapshotName: checkpointDisplayName,
-      checkpointId: checkpointId,
-      sequence: 1,
-      results: checkpointResults,
-      timestamp: new Date().toISOString()
+      checkpointId,
+      sequence,
+      results: checkpoint.results
     });
 
-
     res.json(createSuccessResponse({
-      rolledBackDatabases: rolledBackDatabases.length,
-      droppedSnapshots: droppedSnapshots.length,
+      ...outcome,
       checkpointCreated: true,
       checkpointSnapshot: {
         id: checkpointId,
         displayName: checkpointDisplayName,
-        sequence: 1,
-        databaseCount: checkpointDatabaseSnapshots.filter(s => s.success).length
+        sequence,
+        databaseCount: checkpoint.results.length
       }
-    }, [`Discarded changes — restored to snapshot "${snapshot.displayName}". All snapshots have been removed and automatic checkpoint created.`]));
+    }, [`${message} All snapshots have been removed and automatic checkpoint created.`]));
 
   } catch (error) {
     console.error('Error rolling back snapshot:', error);
-    res.status(500).json(createErrorResponse(error.message, 500));
+    fail(500, error.message);
+  } finally {
+    if (pool) await pool.close();
   }
-});
+}));
 
 // Cleanup invalid snapshot (remove from SQL Server)
-app.post('/api/snapshots/:snapshotId/cleanup', async (req, res) => {
+app.post('/api/snapshots/:snapshotId/cleanup', holdingGroup('removing a snapshot', groupOfSnapshot, async (req, res) => {
   try {
     const { snapshotId } = req.params;
 
@@ -2806,7 +2646,7 @@ app.post('/api/snapshots/:snapshotId/cleanup', async (req, res) => {
     }
 
     const config = await getSqlConfig();
-    const pool = await sql.connect(config);
+    const pool = await openPool(config);
 
     // Drop all snapshot databases for this snapshot (even if they're invalid)
     const droppedDatabases = [];
@@ -2836,7 +2676,7 @@ app.post('/api/snapshots/:snapshotId/cleanup', async (req, res) => {
     console.error('Error cleaning up snapshot:', error);
     res.status(500).json({ success: false, message: error.message });
   }
-});
+}));
 
 // Note: External API cleanup endpoint removed - external file API no longer supported
 
@@ -2847,28 +2687,11 @@ app.get('/api/groups/:id/snapshots', async (req, res) => {
   try {
     const { id } = req.params;
 
-    // Find the group - check database first if in SQL mode
-    let group = null;
-    if (metadataMode === 'sql') {
-      try {
-        const dbResult = await metadataStorage.getGroups();
-        if (dbResult.success && dbResult.groups) {
-          group = dbResult.groups.find(g => g.id === id);
-        }
-      } catch (error) {
-        console.error('Error getting group from database:', error);
-      }
-    }
-
-    // Fall back to JSON file if not found in database
-    if (!group) {
-      const groups = await metadataStorage.getAllGroups();
-      group = groups.find(g => g.id === id);
-    }
-
-    if (!group) {
+    const target = await getGroupTarget(id);
+    if (!target) {
       return res.status(404).json({ error: 'Group not found' });
     }
+    const { group } = target;
 
     const snapshotsData = await getSnapshotsData();
     let groupSnapshots = snapshotsData.snapshots
@@ -2877,9 +2700,9 @@ app.get('/api/groups/:id/snapshots', async (req, res) => {
 
     // Check for orphaned checkpoint snapshots in SQL Server that aren't in our data files
     try {
-      const config = await getSqlConfig();
+      const { config } = target;
       if (config) {
-        const pool = await sql.connect(config);
+        const pool = await openPool(config);
 
         // Get all snapshot databases that match our group's naming pattern
         const result = await pool.request().query(`
@@ -2963,16 +2786,80 @@ app.get('/api/groups/:id/snapshots', async (req, res) => {
   }
 });
 
+// Is a group ready to use? Asks SQL Server rather than trusting our own records.
+app.get('/api/groups/:id/status', async (req, res) => {
+  try {
+    const target = await getGroupTarget(req.params.id);
+    if (!target) {
+      return res.status(404).json(createErrorResponse('Group not found', 404));
+    }
+    const { group } = target;
+    const recorded = metadataStorage.getGroupError(group.id);
+    const newest = (await metadataStorage.getSnapshotsForGroup(group.id))[0]; // sorted newest first
+
+    let state = recorded?.failed ? 'failed' : 'ready';
+    let lastError = recorded?.error ?? null;
+    const busyWith = currentClaim(target);
+
+    if (busyWith) {
+      state = 'busy';
+    } else {
+      try {
+        const pool = await openPool(target.config);
+        try {
+          const problems = await findGroupProblems(pool, group.databases, newest ? snapshotDatabaseNames(newest) : []);
+          if (problems.length > 0) {
+            state = 'failed';
+            lastError = [lastError, ...problems].filter(Boolean).join(' ');
+          }
+        } finally {
+          await pool.close();
+        }
+      } catch (error) {
+        state = 'failed';
+        lastError = `Could not check SQL Server: ${error.message}`;
+      }
+    }
+
+    res.json(createSuccessResponse({
+      id: group.id,
+      name: group.name,
+      databases: group.databases,
+      state,
+      snapshot: newest ? { id: newest.id, name: newest.displayName, createdAt: newest.createdAt } : null,
+      busyWith,
+      lastError
+    }));
+  } catch (error) {
+    console.error('Error getting group status:', error);
+    res.status(500).json(createErrorResponse(`Failed to get group status: ${error.message}`, 500));
+  }
+});
+
 // Create snapshot for a group
-app.post('/api/groups/:id/snapshots', async (req, res) => {
+app.post('/api/groups/:id/snapshots', holdingGroup('taking a snapshot', groupInPath, async (req, res) => {
   try {
     const { id } = req.params;
-    const { snapshotName } = req.body;
-    const groups = await metadataStorage.getAllGroups();
-    const group = groups.find(g => g.id === id);
+    const { snapshotName } = req.body || {};
 
-    if (!group) {
+    if (typeof snapshotName !== 'string' || !snapshotName.trim()) {
+      return res.status(400).json({ error: 'A snapshot name is required' });
+    }
+
+    const target = await getGroupTarget(id);
+    if (!target) {
       return res.status(404).json({ error: 'Group not found' });
+    }
+    const { group } = target;
+
+    if (!group.databases?.length) {
+      return res.status(400).json({ error: `Group '${group.name}' has no databases` });
+    }
+
+    if (req.accessKey && metadataStorage.getGroupError(id)?.failed) {
+      return res.status(409).json({
+        error: `Group '${group.name}' was left partly restored, so a new snapshot would capture that. Restore it first.`
+      });
     }
 
     // Check 9-snapshot limit
@@ -2984,79 +2871,51 @@ app.post('/api/groups/:id/snapshots', async (req, res) => {
       });
     }
 
-    const config = await getSqlConfig();
-    if (!config) {
-      return res.status(400).json({ error: 'No SQL Server configuration found' });
+    if (!target.snapshotPath) {
+      return res.status(400).json({
+        error: 'No snapshot path configured in the connection profile. Please configure a snapshot path in your profile settings.'
+      });
     }
 
     const sequence = await getNextSequenceForGroup(id);
     const snapshotId = generateSnapshotId(group.name, snapshotName);
     const displayName = generateDisplayName(snapshotName);
 
-    // Get snapshot path from active profile with env var substitution
-    const snapshotProfile = metadataStorage.getActiveProfile();
-    if (!snapshotProfile || !snapshotProfile.snapshotPath) {
-      return res.status(400).json({
-        error: 'No snapshot path configured in active profile. Please configure a snapshot path in your profile settings.'
+    const startedAt = Date.now();
+    const pool = await openSnapshotPool(target.config);
+    let outcome;
+    try {
+      outcome = await createSnapshotSet(pool, {
+        databases: group.databases,
+        snapshotId,
+        basePath: target.snapshotPath
       });
+    } finally {
+      await pool.close();
     }
-    const snapshotBasePath = resolveEnvVarSubstitution(snapshotProfile.snapshotPath, 'snapshotPath');
+    const { results, failed, leftovers } = outcome;
 
-    const pool = await sql.connect(config);
-    const databaseSnapshots = [];
-    const results = [];
+    await addToHistory({
+      type: 'create_snapshots',
+      ...accessKeyAttribution(req),
+      groupName: group.name,
+      snapshotName: displayName,
+      snapshotId: snapshotId,
+      sequence: sequence,
+      durationMs: Date.now() - startedAt,
+      results
+    });
 
-    for (const database of group.databases) {
-      try {
-        const fullSnapshotName = `${snapshotId}_${database}`;
-        const snapshotPath = `${snapshotBasePath}/${fullSnapshotName}.ss`;
-
-        // Get database files (exclude log files - only data files allowed in snapshots)
-        const dbFiles = await pool.request().query(`
-          SELECT name, physical_name
-          FROM sys.master_files
-          WHERE database_id = DB_ID('${database}')
-          AND type = 0  -- Only data files (type 0), exclude log files (type 1)
-        `);
-
-        // Check if we have any data files
-        if (dbFiles.recordset.length === 0) {
-          throw new Error(`No data files found for database '${database}'. Cannot create snapshot.`);
-        }
-
-        let fileList = '';
-        for (const file of dbFiles.recordset) {
-          const physicalFileName = `${snapshotPath.replace('.ss', `_${file.name}.ss`)}`;
-          fileList += `(NAME = '${file.name}', FILENAME = '${physicalFileName}'),`;
-        }
-        fileList = fileList.slice(0, -1); // Remove trailing comma
-
-        await pool.request().query(`
-          CREATE DATABASE [${fullSnapshotName}]
-          ON ${fileList}
-          AS SNAPSHOT OF [${database}]
-        `);
-
-        databaseSnapshots.push({
-          database,
-          snapshotName: fullSnapshotName,
-          success: true
-        });
-
-        results.push({ database, snapshotName: fullSnapshotName, success: true });
-      } catch (dbError) {
-        databaseSnapshots.push({
-          database,
-          error: dbError.message,
-          success: false
-        });
-        results.push({ database, error: dbError.message, success: false });
-      }
+    if (failed.length > 0) {
+      const errorMessages = failed.map(r => `${r.database}: ${r.error}`).join('; ');
+      const cleanup = leftovers.length > 0
+        ? ` These could not be removed again: ${leftovers.join(', ')}.`
+        : ' No snapshot was kept.';
+      const error = `Snapshot creation failed for ${failed.length} database(s): ${errorMessages}.${cleanup}`;
+      metadataStorage.setGroupError(id, error, { failed: false });
+      return res.status(400).json({ error, details: failed });
     }
 
-    await pool.close();
-
-    // Save snapshot metadata
     const newSnapshot = {
       id: snapshotId,
       groupId: id,
@@ -3065,42 +2924,10 @@ app.post('/api/groups/:id/snapshots', async (req, res) => {
       sequence: sequence,
       createdAt: new Date().toISOString(),
       databaseCount: group.databases.length,
-      databaseSnapshots: databaseSnapshots
+      databaseSnapshots: results
     };
-
-    // Try to add to metadata storage first (if enabled)
-    if (metadataStorage.isMetadataTableMode()) {
-      try {
-        const result = await metadataStorage.addSnapshot(newSnapshot);
-        if (result.success && result.mode === 'sql') {
-          // Snapshot stored in SQL metadata; nothing further to do here.
-        } else if (result.fallback) {
-          // Fell back to JSON storage; handled by the shared code path below.
-        }
-      } catch (error) {
-        console.error('❌ Failed to add snapshot to metadata database:', error.message);
-        // Fall back to JSON
-      }
-    }
-
-    await addToHistory({
-      type: 'create_snapshots',
-      groupName: group.name,
-      snapshotName: displayName,
-      snapshotId: snapshotId,
-      sequence: sequence,
-      results
-    });
-
-    // Check if any database snapshots failed
-    const failedSnapshots = results.filter(r => !r.success);
-    if (failedSnapshots.length > 0) {
-      const errorMessages = failedSnapshots.map(r => `${r.database}: ${r.error}`).join('; ');
-      return res.status(400).json({
-        error: `Snapshot creation failed for ${failedSnapshots.length} database(s): ${errorMessages}`,
-        details: failedSnapshots
-      });
-    }
+    await metadataStorage.addSnapshot(newSnapshot);
+    metadataStorage.clearGroupError(id);
 
     res.json(createSuccessResponse({
       snapshot: newSnapshot,
@@ -3113,7 +2940,7 @@ app.post('/api/groups/:id/snapshots', async (req, res) => {
       details: error.stack
     });
   }
-});
+}));
 
 // Test snapshot path configuration (shows configured path only)
 app.get('/api/test-snapshot-path', async (req, res) => {
@@ -3155,13 +2982,13 @@ app.get('/api/test-snapshot-path', async (req, res) => {
 app.get('/api/snapshots/unmanaged', async (req, res) => {
   try {
     // Fetching unmanaged snapshots
-    const config = await getFreshSqlConfig();
+    const config = await getSqlConfig();
     if (!config) {
       return res.status(400).json({ error: 'No SQL Server configuration found' });
     }
 
     // Always create a fresh connection to get current data
-    const pool = await sql.connect(config);
+    const pool = await openPool(config);
 
     // Get all snapshot databases
     const result = await pool.request().query(`
@@ -3211,6 +3038,68 @@ app.get('/api/snapshots/unmanaged', async (req, res) => {
 // Note: Health check endpoint consolidated above - this duplicate removed
 
 // Note: N8N API health check endpoint removed - external file API no longer supported
+
+// ===== Access Key Routes =====
+// Keys cannot call these: matchAllowedRequest in utils/accessKeys.js leaves them out
+
+// List access keys. The key itself is only ever shown once, when it is created.
+app.get('/api/access-keys', async (req, res) => {
+  try {
+    res.json(createSuccessResponse(metadataStorage.getAccessKeys()));
+  } catch (error) {
+    console.error('Error listing access keys:', error);
+    res.status(500).json(createErrorResponse('Failed to list access keys', 500));
+  }
+});
+
+app.post('/api/access-keys', async (req, res) => {
+  try {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const groupIds = Array.isArray(req.body?.groupIds) ? [...new Set(req.body.groupIds)] : [];
+
+    if (!name) {
+      return res.status(400).json(createErrorResponse('A name is required'));
+    }
+    if (groupIds.length === 0) {
+      return res.status(400).json(createErrorResponse('Choose at least one group'));
+    }
+    if (!groupIds.every(id => typeof id === 'string' && metadataStorage.getGroupById(id))) {
+      return res.status(400).json(createErrorResponse('One of the chosen groups does not exist'));
+    }
+
+    // Without a password, leaving the key off a request would give full access
+    const passwordStatus = await metadataStorage.getPasswordStatus();
+    if (!passwordStatus.passwordSet) {
+      return res.status(409).json(createErrorResponse(
+        'Set a password for SQL Parrot first. Without one, anything that can reach it has full access and a key would not limit it.',
+        409
+      ));
+    }
+
+    const key = generateAccessKey();
+    const record = metadataStorage.createAccessKey({ name, groupIds, keyHash: hashAccessKey(key) });
+    await addToHistory({ type: 'create_access_key', accessKeyName: name });
+    res.json(createSuccessResponse({ ...record, key }, [`Access key '${name}' created`]));
+  } catch (error) {
+    console.error('Error creating access key:', error);
+    res.status(500).json(createErrorResponse('Failed to create access key', 500));
+  }
+});
+
+app.delete('/api/access-keys/:id', async (req, res) => {
+  try {
+    const accessKey = metadataStorage.getAccessKeys().find(key => key.id === req.params.id);
+    if (!accessKey) {
+      return res.status(404).json(createErrorResponse('Access key not found', 404));
+    }
+    metadataStorage.deleteAccessKey(accessKey.id);
+    await addToHistory({ type: 'delete_access_key', accessKeyName: accessKey.name });
+    res.json(createSuccessResponse({ revoked: true }, ['Access key revoked']));
+  } catch (error) {
+    console.error('Error revoking access key:', error);
+    res.status(500).json(createErrorResponse('Failed to revoke access key', 500));
+  }
+});
 
 // ===== Profile Management Routes =====
 

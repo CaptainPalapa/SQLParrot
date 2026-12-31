@@ -156,6 +156,28 @@ class MetadataStorage {
         )
       `);
 
+      // Access keys for AI agents and scripts. Only a hash of each key is stored.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS access_keys (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          key_hash TEXT NOT NULL UNIQUE,
+          group_ids TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          last_used_at TEXT
+        )
+      `);
+
+      // What last went wrong with a group. "failed" means a restore did not finish.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS group_errors (
+          group_id TEXT PRIMARY KEY,
+          error TEXT NOT NULL,
+          failed INTEGER NOT NULL,
+          created_at TEXT NOT NULL
+        )
+      `);
+
       // Create indexes for common queries (profile_id index created after migration)
       db.exec(`
         CREATE INDEX IF NOT EXISTS idx_snapshots_group ON snapshots(group_id);
@@ -1851,6 +1873,77 @@ class MetadataStorage {
   async addGroup(group) {
     // Alias for createGroup
     return this.createGroup(group);
+  }
+
+  /**
+   * Get one group by ID, whichever profile it belongs to
+   * @returns {Object|null} { id, name, databases, profileId }
+   */
+  getGroupById(groupId) {
+    const row = this.getDb()
+      .prepare('SELECT id, name, databases, profile_id FROM groups WHERE id = ?')
+      .get(groupId);
+    return row
+      ? { id: row.id, name: row.name, databases: JSON.parse(row.databases), profileId: row.profile_id }
+      : null;
+  }
+
+  /** Note what went wrong. A "failed" mark stays until clearGroupError. */
+  setGroupError(groupId, error, { failed }) {
+    this.getDb().prepare(`
+      INSERT INTO group_errors (group_id, error, failed, created_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(group_id) DO UPDATE SET
+        error = excluded.error, failed = MAX(failed, excluded.failed), created_at = excluded.created_at
+    `).run(groupId, error, failed ? 1 : 0, new Date().toISOString());
+  }
+
+  clearGroupError(groupId) {
+    this.getDb().prepare('DELETE FROM group_errors WHERE group_id = ?').run(groupId);
+  }
+
+  getGroupError(groupId) {
+    const row = this.getDb().prepare('SELECT error, failed FROM group_errors WHERE group_id = ?').get(groupId);
+    return row ? { error: row.error, failed: row.failed === 1 } : null;
+  }
+
+  // Access key methods throw on a database error, so a failed lookup is never
+  // mistaken for "no such key" or "no keys exist"
+
+  createAccessKey({ name, groupIds, keyHash }) {
+    const record = { id: crypto.randomUUID(), name, groupIds, createdAt: new Date().toISOString(), lastUsedAt: null };
+    this.getDb().prepare(`
+      INSERT INTO access_keys (id, name, key_hash, group_ids, created_at) VALUES (?, ?, ?, ?, ?)
+    `).run(record.id, name, keyHash, JSON.stringify(groupIds), record.createdAt);
+    return record;
+  }
+
+  getAccessKeys() {
+    return this.getDb()
+      .prepare('SELECT id, name, group_ids, created_at, last_used_at FROM access_keys ORDER BY created_at')
+      .all()
+      .map(row => ({
+        id: row.id,
+        name: row.name,
+        groupIds: JSON.parse(row.group_ids),
+        createdAt: row.created_at,
+        lastUsedAt: row.last_used_at
+      }));
+  }
+
+  /**
+   * Find the key with this hash and note that it was used
+   * @returns {Object|null} { id, name, groupIds }
+   */
+  findAccessKey(keyHash) {
+    const db = this.getDb();
+    const row = db.prepare('SELECT id, name, group_ids FROM access_keys WHERE key_hash = ?').get(keyHash);
+    if (!row) return null;
+    db.prepare('UPDATE access_keys SET last_used_at = ? WHERE id = ?').run(new Date().toISOString(), row.id);
+    return { id: row.id, name: row.name, groupIds: JSON.parse(row.group_ids) };
+  }
+
+  deleteAccessKey(id) {
+    return this.getDb().prepare('DELETE FROM access_keys WHERE id = ?').run(id).changes > 0;
   }
 
   /**

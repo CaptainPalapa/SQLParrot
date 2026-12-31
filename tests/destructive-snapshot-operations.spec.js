@@ -35,7 +35,10 @@ jest.mock('mssql', () => ({
     return mockPool;
   }),
   close: jest.fn().mockResolvedValue(undefined),
-  ConnectionPool: jest.fn().mockImplementation(() => mockPool),
+  ConnectionPool: jest.fn().mockImplementation((config) => ({
+    on: jest.fn(),
+    connect: () => require('mssql').connect(config)
+  })),
   Request: jest.fn(),
   NVarChar: jest.fn(),
   VarChar: jest.fn(),
@@ -60,6 +63,7 @@ const mockStorageInstance = {
   })),
   getGroups: jest.fn(async () => ({ success: true, groups: mockGroups })),
   getAllGroups: jest.fn(async () => mockGroups),
+  getGroupById: jest.fn((id) => mockGroups.find((g) => g.id === id) || null),
   getAllSnapshots: jest.fn(async () => mockSnapshots),
   getSnapshotsForGroup: jest.fn(async (groupId) =>
     mockSnapshots.filter(s => s.groupId === groupId)
