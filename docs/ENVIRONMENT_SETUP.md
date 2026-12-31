@@ -1,6 +1,6 @@
 # Environment Configuration Guide
 
-SQL Parrot can be run in three different ways, each with slightly different configuration needs.
+SQL Parrot can be run in two different ways, each with slightly different configuration needs.
 
 ## Deployment Options Overview
 
@@ -8,7 +8,6 @@ SQL Parrot can be run in three different ways, each with slightly different conf
 |--------|---------|----------|-----------------|
 | **Docker** | Node.js/Express | Self-hosted server deployment | Root `.env` file |
 | **npm dev** | Node.js/Express | Local development | Root `.env` file |
-| **Tauri Desktop** | Rust/tiberius | Desktop app ("double-click and run") | App settings dialog |
 
 ---
 
@@ -87,26 +86,6 @@ SNAPSHOT_PATH=C:\Snapshots        # Windows path
 
 ---
 
-## 🖥️ Tauri Desktop App
-
-**Best for:** End users who want a simple "double-click and run" experience
-
-The Tauri desktop app stores configuration in its settings dialog - no `.env` file needed.
-
-### First-Time Setup
-1. Launch the SQL Parrot desktop app
-2. Go to **Settings** tab
-3. Enter your SQL Server connection details
-4. Click **Test Connection** to verify
-5. Save settings
-
-### Configuration Storage
-- **Windows**: `%APPDATA%\SQL Parrot\config.json`
-- **Mac**: `~/Library/Application Support/SQL Parrot/config.json`
-- **Linux**: `~/.config/sql-parrot/config.json`
-
----
-
 ## 🔧 Environment Variable Priority
 
 1. **Environment variables** (highest priority)
@@ -124,7 +103,6 @@ SQL Parrot stores all metadata (groups, snapshots, history) in a **local SQLite 
 |------|----------|
 | Docker | `/app/backend/data/sqlparrot.db` (in container) |
 | npm dev | `backend/data/sqlparrot.db` |
-| Tauri | App data directory |
 
 This means:
 - No SQL Server metadata database needed
@@ -154,7 +132,7 @@ services:
 
 ## 🔐 SQL Server Permissions
 
-All three deployment methods need the same SQL Server permissions. See [README.md](README.md#-sql-server-permissions-required) for the recommended service account setup.
+Both deployment methods need the same SQL Server permissions. See [README.md](README.md#-sql-server-permissions-required) for the recommended service account setup.
 
 **Quick setup:**
 ```sql
@@ -171,8 +149,7 @@ GRANT VIEW SERVER STATE TO [sql_parrot_service];
 ## 🔍 Troubleshooting
 
 ### "No SQL Server configuration found"
-- **Docker/npm**: Check that `.env` file exists in project root with correct credentials
-- **Tauri**: Go to Settings and configure connection
+- Check that `.env` file exists in project root with correct credentials
 
 ### "Connection timeout"
 - Verify SQL Server is running and accessible
@@ -184,4 +161,4 @@ GRANT VIEW SERVER STATE TO [sql_parrot_service];
 - Check SQL Server is configured for SQL Server Authentication (not Windows-only)
 
 ### Check Environment Detection
-For Docker/npm modes, visit `/api/environment` in your browser to see how SQL Parrot detects your environment.
+Visit `/api/environment` in your browser to see how SQL Parrot detects your environment.

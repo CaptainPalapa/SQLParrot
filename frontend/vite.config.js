@@ -5,13 +5,6 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   base: '/', // Ensure assets are served from root
-  build: {
-    rollupOptions: {
-      // Externalize Tauri API so Docker builds work without it installed
-      // When Tauri is added, this will be resolved at runtime
-      external: ['@tauri-apps/api/core'],
-    },
-  },
   server: {
     port: 3000,
     open: true,  // Automatically open browser

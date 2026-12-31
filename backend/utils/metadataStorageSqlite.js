@@ -79,7 +79,7 @@ class MetadataStorage {
     try {
       const db = this.getDb();
 
-      // Create snapshots table (plural, matching Rust schema)
+      // Create snapshots table
       db.exec(`
         CREATE TABLE IF NOT EXISTS snapshots (
           id TEXT PRIMARY KEY,
@@ -94,7 +94,7 @@ class MetadataStorage {
         )
       `);
 
-      // Create history table (matching Rust schema)
+      // Create history table
       db.exec(`
         CREATE TABLE IF NOT EXISTS history (
           id TEXT PRIMARY KEY,
@@ -120,7 +120,7 @@ class MetadataStorage {
         )
       `);
 
-      // Create settings table (matching Rust schema - single row with JSON data)
+      // Create settings table (single row with JSON data)
       db.exec(`
         CREATE TABLE IF NOT EXISTS settings (
           id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -234,9 +234,9 @@ class MetadataStorage {
           await this.migrateGroupsAddProfileId();
         }
 
-        // Migration from versions < 1.5.0: Schema alignment with Rust (snapshot->snapshots, type->operation_type, stats->settings)
+        // Migration from versions < 1.5.0: Schema alignment (snapshot->snapshots, type->operation_type, stats->settings)
         if (this.compareVersions(lastVersion, '1.5.0') < 0) {
-          await this.migrateSchemaToRustCompatible();
+          await this.migrateLegacySchema();
         }
 
         // Migration from versions < 1.7.0: Add group_name to snapshots for history/display
@@ -321,13 +321,13 @@ class MetadataStorage {
   }
 
   /**
-   * Migration: Align schema with Rust implementation
+   * Migration: Align legacy schema with the current one
    * - Rename snapshot table to snapshots
    * - Rename history.type to history.operation_type
    * - Replace stats table with settings table
    * - Update history table structure
    */
-  async migrateSchemaToRustCompatible() {
+  async migrateLegacySchema() {
     try {
       const db = this.getDb();
 
@@ -337,7 +337,7 @@ class MetadataStorage {
         WHERE type='table' AND name='snapshot'
       `).get();
 
-      // Check if new snapshots table already exists (Rust schema or already migrated)
+      // Check if new snapshots table already exists (already migrated)
       const newSnapshotsExists = db.prepare(`
         SELECT name FROM sqlite_master
         WHERE type='table' AND name='snapshots'
@@ -512,7 +512,7 @@ class MetadataStorage {
       }
 
     } catch (error) {
-      console.error('⚠️ Failed to migrate schema to Rust-compatible format:', error.message);
+      console.error('⚠️ Failed to migrate legacy schema:', error.message);
       // Continue anyway - migration failures shouldn't prevent app from starting
     }
   }
@@ -1524,7 +1524,7 @@ class MetadataStorage {
         const settings = JSON.parse(result.data);
         return { success: true, settings };
       } else {
-        // Return default settings (matching Rust defaults)
+        // Return default settings
         const defaultSettings = {
           preferences: {
             defaultGroup: '',

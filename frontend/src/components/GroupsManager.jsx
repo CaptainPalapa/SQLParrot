@@ -11,7 +11,7 @@ import { format as formatTimeAgo } from 'timeago.js';
 import { useNotification } from '../hooks/useNotification';
 import { useConfirmationModal, useInputModal } from '../hooks/useModal';
 import { useFormValidation, validators } from '../utils/validation';
-import { api, isTauri } from '../api';
+import { api } from '../api';
 
 const GroupsManager = ({ onGroupsChanged }) => {
   const [groups, setGroups] = useState([]);
@@ -38,7 +38,6 @@ const GroupsManager = ({ onGroupsChanged }) => {
   const [activeProfileId, setActiveProfileId] = useState(null);
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editingProfileData, setEditingProfileData] = useState(null);
-  const isTauriApp = isTauri();
 
   // Separate loading states for different operations
   const [operationLoading, setOperationLoading] = useState({
@@ -132,15 +131,7 @@ const GroupsManager = ({ onGroupsChanged }) => {
         setAllProfiles(profiles);
       }
     } catch {
-      // If profiles check fails in Tauri mode, assume no config
-      if (isTauriApp) {
-        setConnectionStatus('needs_config');
-        setActiveProfileName('');
-        setActiveProfileId(null);
-        setIsLoading(false);
-        return;
-      }
-      // In Docker mode, continue - backend may not be fully ready
+      // Continue - backend may not be fully ready
     }
 
     setConnectionStatus('connecting');
@@ -158,7 +149,7 @@ const GroupsManager = ({ onGroupsChanged }) => {
       if (!responseData.success) {
         throw new Error(responseData.messages?.error?.[0] || 'Failed to fetch groups');
       }
-      // Handle both ApiResponse format (Tauri: data is array) and Express format (groups property)
+      // Normalized response has the array in data; fall back to a groups property
       const fetchedGroups = Array.isArray(responseData.data) ? responseData.data : (responseData.data?.groups || responseData.groups || []);
 
       // Success - update groups
@@ -184,7 +175,7 @@ const GroupsManager = ({ onGroupsChanged }) => {
     } finally {
       setIsLoading(false);
     }
-  }, [checkConnection, isTauriApp]);
+  }, [checkConnection]);
 
   // Manual reconnect handler
   const handleReconnect = useCallback(() => {
@@ -264,7 +255,7 @@ const GroupsManager = ({ onGroupsChanged }) => {
     setIsLoading(true);
     try {
       const responseData = await api.get('/api/groups');
-      // Handle both ApiResponse format (Tauri: data is array) and Express format (groups property)
+      // Normalized response has the array in data; fall back to a groups property
       const groupsList = Array.isArray(responseData.data) ? responseData.data : (responseData.data?.groups || responseData.groups || []);
       setGroups(groupsList);
     } catch (error) {
@@ -882,9 +873,8 @@ const GroupsManager = ({ onGroupsChanged }) => {
       const result = await api.post('/api/snapshots/verify', {});
 
       // Backend returns orphanedInSQL and missingInSQL
-      // Also check for Rust field names: orphanedSnapshots -> orphanedInSQL, staleMetadata -> missingInSQL
-      const orphanedInSQL = result.orphanedInSQL?.length > 0 ? result.orphanedInSQL : (result.orphanedSnapshots || []);
-      const missingInSQL = result.missingInSQL?.length > 0 ? result.missingInSQL : (result.staleMetadata || []);
+      const orphanedInSQL = result.orphanedInSQL || [];
+      const missingInSQL = result.missingInSQL || [];
       const unhealthyDatabases = result.unhealthyDatabases || [];
 
       // Build issues array for display

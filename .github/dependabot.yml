@@ -49,7 +49,7 @@ updates:
       separator: "/"
 
   # Frontend package.json
-  # Frontend packages affect: npm (dev), docker, .exe (Tauri)
+  # Frontend packages affect: npm (dev), docker
   - package-ecosystem: "npm"
     directory: "/frontend"
     schedule:
@@ -61,7 +61,6 @@ updates:
       - "frontend"
       - "test-npm"
       - "test-docker"
-      - "test-exe"
     # Ignore transitive dependencies that we can't directly control
     ignore:
       - dependency-name: "js-yaml"

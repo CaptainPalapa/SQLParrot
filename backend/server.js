@@ -1779,7 +1779,7 @@ app.post('/api/test-connection', async (req, res) => {
 
     res.json({
       success: true,
-      data: version, // Match Tauri format (returns version string)
+      data: version, // SQL Server version string
       message: databaseCount > 0 ?
         `Connection successful - ${databaseCount} databases found` :
         'Connection successful',

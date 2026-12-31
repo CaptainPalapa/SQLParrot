@@ -16,7 +16,6 @@ module.exports = {
   testPathIgnorePatterns: [
     '/node_modules/',
     '/dist/',
-    '/target/',
     '/frontend/'  // Frontend tests use Vitest, not Jest
   ]
 };

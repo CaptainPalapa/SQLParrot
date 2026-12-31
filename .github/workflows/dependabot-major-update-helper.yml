@@ -74,17 +74,14 @@ jobs:
             echo "package_dir=backend" >> $GITHUB_OUTPUT
             echo "test_npm=true" >> $GITHUB_OUTPUT
             echo "test_docker=true" >> $GITHUB_OUTPUT
-            echo "test_exe=false" >> $GITHUB_OUTPUT
           elif echo "$PR_TITLE" | grep -qiE "/frontend|frontend/" || echo "$BRANCH_NAME" | grep -qiE "frontend"; then
             echo "package_dir=frontend" >> $GITHUB_OUTPUT
             echo "test_npm=true" >> $GITHUB_OUTPUT
             echo "test_docker=true" >> $GITHUB_OUTPUT
-            echo "test_exe=true" >> $GITHUB_OUTPUT
           else
             echo "package_dir=root" >> $GITHUB_OUTPUT
             echo "test_npm=true" >> $GITHUB_OUTPUT
             echo "test_docker=false" >> $GITHUB_OUTPUT
-            echo "test_exe=false" >> $GITHUB_OUTPUT
           fi
 
       - name: Add major-update label
@@ -106,7 +103,6 @@ jobs:
           script: |
             const testNpm = '${{ steps.detect.outputs.test_npm }}' === 'true';
             const testDocker = '${{ steps.detect.outputs.test_docker }}' === 'true';
-            const testExe = '${{ steps.detect.outputs.test_exe }}' === 'true';
             const oldVersion = '${{ steps.detect.outputs.old_version }}';
             const newVersion = '${{ steps.detect.outputs.new_version }}';
             
@@ -117,16 +113,10 @@ jobs:
             if (testDocker) {
               testInstructions.push('✅ **docker version** (containerized deployment)');
             }
-            if (testExe) {
-              testInstructions.push('✅ **.exe version** (Tauri desktop app)');
-            }
             
             let checklist = '- [ ] Local development (npm) works correctly\n';
             if (testDocker) {
               checklist += '- [ ] Docker container builds and runs correctly\n';
-            }
-            if (testExe) {
-              checklist += '- [ ] Tauri .exe builds and runs correctly\n';
             }
             checklist += '- [ ] All existing functionality works as expected\n';
             checklist += '- [ ] No breaking changes affect critical features\n';
