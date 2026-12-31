@@ -17,6 +17,7 @@
     "test:history": "jest tests/history-api.spec.js",
     "test:storage": "jest backend/utils/__tests__/metadataStorageSqlite.test.js",
     "test:all": "jest tests/ backend/utils/__tests__/",
+    "test:live": "node scripts/live-snapshot-test.js",
     "test:watch": "jest --watch",
     "bump": "node scripts/bump-version.js",
     "screenshots": "node scripts/capture-screenshots.js",
