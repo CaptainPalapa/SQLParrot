@@ -57,17 +57,6 @@ jobs:
       run: cd frontend && npm run test:run -- --coverage
       timeout-minutes: 10
 
-    - name: Upload coverage reports to Codecov
-      uses: codecov/codecov-action@v5
-      timeout-minutes: 5
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
-        files: ./coverage/coverage-final.json,./frontend/coverage/coverage-final.json
-        flags: unittests
-        name: codecov-umbrella
-        fail_ci_if_error: false
-        verbose: true
-
   build-docker:
     needs: test  # Only build if tests pass
     runs-on: ubuntu-latest
