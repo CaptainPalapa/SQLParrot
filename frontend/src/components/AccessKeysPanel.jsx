@@ -97,6 +97,10 @@ const AccessKeysPanel = () => {
           <code className="block break-all select-all bg-green-100 dark:bg-green-800 text-green-900 dark:text-green-100 px-2 py-1 rounded text-xs">
             {newKey.key}
           </code>
+          <p className="text-sm text-green-800 dark:text-green-200 mt-4 mb-2">To connect Claude Code over MCP, run:</p>
+          <code className="block break-all select-all bg-green-100 dark:bg-green-800 text-green-900 dark:text-green-100 px-2 py-1 rounded text-xs">
+            {`claude mcp add --transport http sqlparrot ${window.location.origin}/mcp --header "Authorization: Bearer ${newKey.key}"`}
+          </code>
         </div>
       )}
 

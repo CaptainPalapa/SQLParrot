@@ -12,6 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const sql = require('mssql');
+const { Client, StreamableHTTPClientTransport } = require('@modelcontextprotocol/client');
 
 const tag = crypto.randomBytes(4).toString('hex');
 const DATABASES = [`sptest_${tag}_a`, `sptest_${tag}_b`, `sptest_${tag}_c`];
@@ -83,6 +84,16 @@ async function checkAccessKeys({ group, query, values, setValue, all, mine }) {
     check(`key: restore ${round} from the same snapshot`, (await cli('rollback', group.name)).code, 0);
     check(`key: restore ${round} brings the data back`, await values(), all('start'));
   }
+
+  const mcp = new Client({ name: 'live-test', version: '1' });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(`${API}/mcp`), {
+    requestInit: { headers: { Authorization: `Bearer ${key}` } },
+  }));
+  await setValue('changed over MCP');
+  const overMcp = await mcp.callTool({ name: 'rollback', arguments: { group: group.name, snapshot: 'start' } });
+  check('key: restore over MCP', overMcp.isError ?? false, false);
+  check('key: restore over MCP brings the data back', await values(), all('start'));
+  await mcp.close();
 
   // A program that reconnects the moment it is cut off, as a web app's pool does
   let hammering = true;

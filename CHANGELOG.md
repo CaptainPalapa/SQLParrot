@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Access for AI agents and test scripts.** A person creates a key in Settings and chooses its groups; the key can then take, restore and remove snapshots in those groups and nothing else. Use it over HTTP or with the new command line tool, `cli/sqlparrot.js`. See `docs/AI_ACCESS.md`.
+- **An MCP server for AI clients**, built in at `/mcp`. It takes the same access keys and follows the same rules. See `docs/AI_ACCESS.md`.
 - **Group status** (`GET /api/groups/:id/status`): ready, busy or failed, with the newest snapshot and the last error.
 - **A live test for snapshot and rollback** (`npm run test:live`). It runs against a real SQL Server on throwaway databases and stays out of the normal test suite.
 

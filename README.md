@@ -33,7 +33,7 @@ A beautiful, modern tool for managing SQL Server database snapshots with a stunn
 - **Database Categorization**: Automatically categorizes databases (Global, User, Data Warehouse)
 - **Multi-file Snapshot Support**: Handles databases with multiple data files
 - **User Attribution**: Operation history with user tracking
-- **AI and Script Access**: Let an AI agent or test script manage snapshots in groups you choose ([guide](docs/AI_ACCESS.md))
+- **AI and Script Access**: Let an AI agent or test script manage snapshots in groups you choose, by MCP, command line or HTTP ([guide](docs/AI_ACCESS.md))
 - **Fail-Fast Validation**: Application validates SQL Server connection and permissions on startup
 - **Responsive Design**: Beautiful UI that works on all devices
 
