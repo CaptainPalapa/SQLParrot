@@ -7,7 +7,7 @@ const PasswordGate = () => {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const { checkPassword } = usePassword();
+  const { checkPassword, sessionEnded } = usePassword();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -40,7 +40,7 @@ const PasswordGate = () => {
               SQL Parrot
             </h1>
             <p className="text-secondary-600 dark:text-secondary-400">
-              Enter your password to continue
+              {sessionEnded ? 'Your login has ended. Enter your password to log in again.' : 'Enter your password to continue'}
             </p>
           </div>
 

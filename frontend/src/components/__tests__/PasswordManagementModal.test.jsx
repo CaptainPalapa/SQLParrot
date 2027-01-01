@@ -5,7 +5,8 @@ import PasswordManagementModal from '../PasswordManagementModal';
 import { PasswordProvider } from '../../contexts/PasswordContext';
 
 // Mock the API client
-vi.mock('../../api/client', () => ({
+vi.mock('../../api/client', async (importOriginal) => ({
+  ...(await importOriginal()),
   api: {
     get: vi.fn().mockResolvedValue({
       success: true,

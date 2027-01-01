@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **When your login ends, you are asked to log in again** instead of seeing "Authentication required" on whatever you click. This happens after a day, or when SQL Parrot restarts. A wrong password now says so, too.
 - **Switching the active connection now takes effect right away.** Snapshot work kept going to the previously active SQL Server until SQL Parrot was restarted. It now always goes to the server the group belongs to.
 - **A failed Discard Changes no longer leaves a database locked to one user.** It is always reopened, and SQL Parrot checks that every database is usable before reporting success.
 - **Slow restores are no longer abandoned after 15 seconds.** The limit is 30 minutes, set by `SNAPSHOT_TIMEOUT_SECONDS`.
