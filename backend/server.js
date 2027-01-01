@@ -3090,6 +3090,15 @@ app.post('/api/access-keys', async (req, res) => {
       ));
     }
 
+    // A browser or password manager can put the password in the wrong field. The name is
+    // shown on screen and kept in the history, so the password must never become one.
+    const { settings } = await metadataStorage.getSettings();
+    if (settings?.passwordHash && await bcrypt.compare(name, settings.passwordHash)) {
+      return res.status(400).json(createErrorResponse(
+        "That name is SQL Parrot's password. Choose another, because key names are shown on screen. If you didn't type it, your browser or password manager filled it in."
+      ));
+    }
+
     if (createProfileId) {
       const profile = metadataStorage.getProfile(createProfileId);
       if (!profile) {

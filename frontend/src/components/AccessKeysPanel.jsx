@@ -10,6 +10,16 @@ import { usePassword } from '../contexts/PasswordContext';
 
 const errorFrom = (response) => response.messages?.error?.[0] || response.error || 'Something went wrong. Please try again.';
 
+// What is typed here is shown on screen, so browsers and password managers are asked not
+// to fill it in. "off" covers browsers; the rest are 1Password, Bitwarden, LastPass, Dashlane.
+const NO_AUTOFILL = {
+  autoComplete: 'off',
+  'data-1p-ignore': 'true',
+  'data-bwignore': 'true',
+  'data-lpignore': 'true',
+  'data-form-type': 'other'
+};
+
 const AccessKeysPanel = () => {
   const { passwordStatus } = usePassword();
   const [keys, setKeys] = useState([]);
@@ -151,7 +161,7 @@ const AccessKeysPanel = () => {
       ) : (
         <form onSubmit={create} className="space-y-4">
           <div>
-            <FormInput id="accessKeyName" label="Name for this key" value={name} onChange={setName} placeholder="For example, Claude" />
+            <FormInput id="accessKeyName" label="Name for this key" value={name} onChange={setName} placeholder="For example, Claude" {...NO_AUTOFILL} />
             <p className="text-xs text-secondary-500 dark:text-secondary-400 mt-1">
               Any name you like, to tell your keys apart here and in the history. It is not a SQL Server login.
             </p>
@@ -181,6 +191,7 @@ const AccessKeysPanel = () => {
                 label="SQL Server login your tests use (optional)"
                 value={databaseLogin}
                 onChange={setDatabaseLogin}
+                {...NO_AUTOFILL}
               />
               <p className="text-xs text-secondary-500 dark:text-secondary-400 mt-1">
                 An existing login. It becomes owner of the databases this key creates, and no others. Without one, only

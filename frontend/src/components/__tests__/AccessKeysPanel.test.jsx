@@ -54,6 +54,10 @@ describe('AccessKeysPanel', () => {
     await user.type(await screen.findByLabelText('Name for this key'), 'Claude');
     expect(screen.queryByLabelText(/SQL Server login/)).not.toBeInTheDocument();
     await user.click(screen.getByLabelText(/create its own test databases on Docker/));
+    for (const field of [screen.getByLabelText('Name for this key'), screen.getByLabelText(/SQL Server login/)]) {
+      expect(field).toHaveAttribute('autocomplete', 'off');
+      expect(field).toHaveAttribute('data-1p-ignore');
+    }
     await user.type(screen.getByLabelText(/SQL Server login/), 'tester');
     await user.click(screen.getByRole('button', { name: 'Create key' }));
 

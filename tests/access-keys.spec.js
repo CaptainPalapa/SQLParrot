@@ -106,6 +106,7 @@ describe('creating keys', () => {
   it.each([
     ['no name', { groupIds: ['group-mine'] }],
     ['no groups', { name: 'x', groupIds: [] }],
+    ['the password as the name', { name: PASSWORD, groupIds: ['group-mine'] }],
     ['an unknown group', { name: 'x', groupIds: ['nope'] }],
   ])('rejects %s', async (_label, body) => {
     expect((await asPerson(request(app).post('/api/access-keys')).send(body)).status).toBe(400);

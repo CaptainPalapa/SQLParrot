@@ -48,6 +48,7 @@ const PasswordGate = () => {
             <FormInput
               label="Password"
               type="password"
+              autoComplete="current-password"
               value={password}
               onChange={setPassword}
               error={error}
