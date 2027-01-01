@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **When your login ends, you are asked to log in again** instead of seeing "Authentication required" on whatever you click. This happens after a day, or when SQL Parrot restarts. A wrong password now says so, too.
 - **Switching the active connection now takes effect right away.** Snapshot work kept going to the previously active SQL Server until SQL Parrot was restarted. It now always goes to the server the group belongs to.
 - **A failed Discard Changes no longer leaves a database locked to one user.** It is always reopened, and SQL Parrot checks that every database is usable before reporting success.
 - **Slow restores are no longer abandoned after 15 seconds.** The limit is 30 minutes, set by `SNAPSHOT_TIMEOUT_SECONDS`.
@@ -29,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Access for AI agents and test scripts.** A person creates a key in Settings and chooses its groups; the key can then take, restore and remove snapshots in those groups and nothing else. Use it over HTTP or with the new command line tool, `cli/sqlparrot.js`. See `docs/AI_ACCESS.md`.
 - **An MCP server for AI clients**, built in at `/mcp`. It takes the same access keys and follows the same rules. See `docs/AI_ACCESS.md`.
+- **An access key can be allowed to create its own test databases**, and to delete only those. Off by default. See `docs/AI_ACCESS.md`.
 - **Group status** (`GET /api/groups/:id/status`): ready, busy or failed, with the newest snapshot and the last error.
 - **A live test for snapshot and rollback** (`npm run test:live`). It runs against a real SQL Server on throwaway databases and stays out of the normal test suite.
 

@@ -60,6 +60,25 @@ const TOOLS = {
   },
 };
 
+// Offered only to a key that may create databases
+const CREATE_TOOLS = {
+  create_databases: {
+    command: 'create',
+    description: 'Create empty databases of your own, as a new group. You can then snapshot, roll back and finally delete them.',
+    input: {
+      group: z.string().min(1).describe('Name for the new group'),
+      databases: z.array(z.string().min(1)).min(1).describe('Names of the databases to create: letters, digits and underscores'),
+    },
+    annotations: { destructiveHint: false },
+  },
+  delete_databases: {
+    command: 'drop',
+    description: 'Permanently delete a group you created, with its databases and snapshots. Refused for any other group.',
+    input: { group },
+    annotations: { destructiveHint: true },
+  },
+};
+
 // Clients give up on a silent call, often after a minute, and a restore can take longer
 function reportProgress({ mcpReq }) {
   const progressToken = mcpReq._meta?.progressToken;
@@ -79,12 +98,14 @@ function buildServer({ authInfo }) {
   const server = new McpServer({ name: 'sql-parrot', version: '1.0.0' }, { instructions: INSTRUCTIONS });
   const env = { SQLPARROT_URL: authInfo.extra.url, SQLPARROT_KEY: authInfo.token };
 
-  for (const [name, { command, description, input = {}, annotations }] of Object.entries(TOOLS)) {
+  const tools = authInfo.extra.mayCreate ? { ...TOOLS, ...CREATE_TOOLS } : TOOLS;
+
+  for (const [name, { command, description, input = {}, annotations }] of Object.entries(tools)) {
     const inputSchema = z.object(input);
     server.registerTool(name, { description, inputSchema, annotations: { ...annotations, openWorldHint: false } }, async (args, ctx) => {
       const stopReporting = reportProgress(ctx);
       try {
-        const params = Object.keys(input).map((field) => args[field]).filter((value) => value !== undefined);
+        const params = Object.keys(input).flatMap((field) => args[field]).filter((value) => value !== undefined);
         // "--" so that a name starting with a dash is not read as an option
         const { text, exitCode } = await run([command, '--', ...params], env);
         return { content: [{ type: 'text', text: [text, ADVICE[exitCode]].filter(Boolean).join('\n') }] };
@@ -117,7 +138,10 @@ function createMcpEndpoint(findKey) {
       token: key.token,
       clientId: key.record.name,
       scopes: [],
-      extra: { url: `http://127.0.0.1:${req.socket.localPort}` },
+      extra: {
+        url: `http://127.0.0.1:${req.socket.localPort}`,
+        mayCreate: Boolean(key.record.createProfileId),
+      },
     };
     return handle(req, res, req.body);
   };

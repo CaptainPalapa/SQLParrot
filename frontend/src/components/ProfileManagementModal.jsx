@@ -481,6 +481,7 @@ const ProfileManagementModal = ({ isOpen, onClose, onSave, editingProfile }) => 
             </label>
             <FormInput
               id="profile-username"
+              autoComplete="off"
               value={formData.username}
               onChange={(value) => setFormData({ ...formData, username: value })}
               placeholder="sa"
@@ -500,6 +501,7 @@ const ProfileManagementModal = ({ isOpen, onClose, onSave, editingProfile }) => 
               <FormInput
                 id="profile-password"
                 type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
                 value={formData.password}
                 onChange={(value) => setFormData({ ...formData, password: value })}
                 placeholder={editingProfile ? 'Enter new password (optional)' : 'Enter password'}

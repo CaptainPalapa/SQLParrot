@@ -106,6 +106,7 @@ describe('creating keys', () => {
   it.each([
     ['no name', { groupIds: ['group-mine'] }],
     ['no groups', { name: 'x', groupIds: [] }],
+    ['the password as the name', { name: PASSWORD, groupIds: ['group-mine'] }],
     ['an unknown group', { name: 'x', groupIds: ['nope'] }],
   ])('rejects %s', async (_label, body) => {
     expect((await asPerson(request(app).post('/api/access-keys')).send(body)).status).toBe(400);
@@ -442,6 +443,114 @@ describe('the MCP server', () => {
     do status = (await call('group_status', { group: 'Mine' })).text; while (status.includes('Mine: busy'));
     expect(status).toContain('Mine: ready');
     expect(fake.restored()).toHaveLength(2);
+  });
+});
+
+describe('databases a key creates', () => {
+  let creator;
+  const create = (body, k = creator) => asKey(request(app).post('/api/created-groups'), k).send(body);
+  const remove = (id, k = creator) => asKey(request(app).delete(`/api/created-groups/${id}`), k);
+  const groupsOf = async (k) => (await asKey(request(app).get('/api/groups'), k)).body.data.groups;
+
+  beforeEach(async () => {
+    creator = (await asPerson(request(app).post('/api/access-keys'))
+      .send({ name: 'Creator', groupIds: [], createProfileId: mine.profileId, databaseLogin: 'tester' }).expect(200)).body.data.key;
+  });
+
+  afterEach(async () => {
+    const extra = storage.getAccessKeys().filter((k) => k.name === 'Creator');
+    extra.forEach((k) => storage.deleteAccessKey(k.id));
+    for (const g of storage.getGroupsOnProfile(mine.profileId)) {
+      if (g.id !== mine.id && g.id !== theirs.id) await storage.deleteGroup(g.id);
+    }
+  });
+
+  it('is refused for a key without that permission', async () => {
+    expect((await create({ name: 'New', databases: ['new_a'] }, key)).status).toBe(403);
+    expect((await asPerson(request(app).post('/api/created-groups')).send({ name: 'New', databases: ['new_a'] })).status).toBe(403);
+    expect((await remove(mine.id, key)).status).toBe(403);
+    expect(fake.created()).toEqual([]);
+    expect(fake.dropped()).toEqual([]);
+  });
+
+  it('remembers and lists the login', async () => {
+    const listed = (await asPerson(request(app).get('/api/access-keys'))).body.data.find((k) => k.name === 'Creator');
+    expect(listed).toMatchObject({ createProfileId: mine.profileId, databaseLogin: 'tester' });
+  });
+
+  it('refuses to make a key for a login that does not exist', async () => {
+    const res = await asPerson(request(app).post('/api/access-keys'))
+      .send({ name: 'x', createProfileId: mine.profileId, databaseLogin: 'nobody' });
+    expect([res.status, res.body.messages.error[0]]).toEqual([400, "There is no SQL Server login named 'nobody'"]);
+  });
+
+  it('creates them as a group only that key can use, then deletes them', async () => {
+    const res = await create({ name: 'New', databases: ['new_a', 'new_b'] });
+    expect(res.status).toBe(200);
+    expect(fake.created()).toEqual(['new_a', 'new_b']);
+    expect(fake.log.join()).toContain('CREATE USER [tester] FOR LOGIN [tester]');
+    const { id } = res.body.data.group;
+    expect((await groupsOf(creator)).map((g) => g.name)).toEqual(['New']);
+    expect((await groupsOf(key)).map((g) => g.name)).not.toContain('New');
+    expect((await remove(id, key)).status).toBe(403);
+
+    await remove(id).expect(200);
+    expect(fake.dropped()).toEqual(['new_a', 'new_b']);
+    expect(await groupsOf(creator)).toEqual([]);
+  });
+
+  it.each([
+    ['a name that could break out of its quotes', { name: 'New', databases: ['x] DROP'] }, 400],
+    ['the same name twice', { name: 'New', databases: ['new_a', 'NEW_A'] }, 400],
+    ['a database in a person\'s group', { name: 'New', databases: ['DB_Private'] }, 409],
+    ['a group name in use', { name: 'mine', databases: ['new_a'] }, 409],
+    ['too many', { name: 'New', databases: Array.from({ length: 21 }, (_, i) => `new_${i}`) }, 409],
+  ])('refuses %s', async (_label, body, status) => {
+    expect((await create(body)).status).toBe(status);
+    expect(fake.created()).toEqual([]);
+  });
+
+  it('keeps none when one cannot be created, and never drops one that was already there', async () => {
+    useSqlServer({ failures: [{ match: /CREATE DATABASE \[existing\]/, error: new Error("Database 'existing' already exists") }] });
+    const res = await create({ name: 'New', databases: ['new_a', 'existing'] });
+    expect([res.status, res.body.messages.error[0]]).toEqual([500, expect.stringContaining('already exists')]);
+    expect(fake.dropped()).toEqual(['new_a']);
+    expect(await groupsOf(creator)).toEqual([]);
+  });
+
+  it('deletes nothing when a database was replaced or the group was changed', async () => {
+    const { id } = (await create({ name: 'New', databases: ['new_a', 'new_b'] })).body.data.group;
+
+    useSqlServer({ createDates: { new_b: '2030-01-01T00:00:00' } });
+    expect((await remove(id)).status).toBe(409);
+
+    useSqlServer();
+    await storage.updateGroup(id, { name: 'New', databases: ['new_a', 'new_b', 'db_real'] });
+    expect((await remove(id)).status).toBe(409);
+    expect(fake.dropped()).toEqual([]);
+  });
+
+  it('works from the command line and over MCP', async () => {
+    const env = { SQLPARROT_URL: `http://127.0.0.1:${server.address().port}`, SQLPARROT_KEY: creator };
+    expect((await cli.run(['create', 'New', 'new_a'], env)).text)
+      .toBe('Created new_a as group "New". SQL Server login "tester" can use them.');
+    expect((await cli.run(['drop', 'new'], env)).text).toBe('Deleted group "New" and its databases: new_a.');
+
+    const connect = async (k) => {
+      const client = new Client({ name: 'test', version: '1' });
+      await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', env.SQLPARROT_URL), {
+        requestInit: { headers: { Authorization: `Bearer ${k}` } },
+      }));
+      return client;
+    };
+    const limited = await connect(key);
+    expect((await limited.listTools()).tools.map((t) => t.name)).not.toContain('create_databases');
+    await limited.close();
+    const client = await connect(creator);
+    const call = (name, args) => client.callTool({ name, arguments: args });
+    expect((await call('create_databases', { group: 'New', databases: ['new_a', 'new_b'] })).content[0].text).toContain('Created new_a, new_b');
+    expect((await call('delete_databases', { group: 'New' })).isError).toBeFalsy();
+    await client.close();
   });
 });
 

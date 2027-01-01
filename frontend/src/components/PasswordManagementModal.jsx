@@ -195,6 +195,7 @@ const PasswordManagementModal = ({ isOpen, onClose }) => {
                 <FormInput
                   label="Current Password"
                   type="password"
+                  autoComplete="current-password"
                   value={currentPassword}
                   onChange={setCurrentPassword}
                   placeholder="Enter current password"
@@ -206,6 +207,7 @@ const PasswordManagementModal = ({ isOpen, onClose }) => {
               <FormInput
                 label="New Password"
                 type="password"
+                autoComplete="new-password"
                 value={newPassword}
                 onChange={setNewPassword}
                 placeholder="Enter new password (minimum 6 characters)"
@@ -216,6 +218,7 @@ const PasswordManagementModal = ({ isOpen, onClose }) => {
                 <FormInput
                   label="Confirm Password"
                   type="password"
+                  autoComplete="new-password"
                   value={confirmPassword}
                   onChange={setConfirmPassword}
                   placeholder="Confirm new password"
@@ -291,6 +294,7 @@ const PasswordManagementModal = ({ isOpen, onClose }) => {
               <FormInput
                 label="Current Password"
                 type="password"
+                autoComplete="current-password"
                 value={removeCurrentPassword}
                 onChange={setRemoveCurrentPassword}
                 placeholder="Enter current password to confirm"

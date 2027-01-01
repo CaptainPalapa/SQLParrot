@@ -19,7 +19,8 @@ describe('AccessKeysPanel', () => {
     vi.clearAllMocks();
     status = 'set';
     keys = [];
-    api.get.mockImplementation(async (route) => ({ success: true, data: route === '/api/groups' ? groups : keys }));
+    const answers = { '/api/groups': groups, '/api/profiles': [{ id: 'p1', name: 'Docker', isActive: true }] };
+    api.get.mockImplementation(async (route) => ({ success: true, data: answers[route] ?? keys }));
   });
 
   it('asks for a password before offering keys', async () => {
@@ -35,7 +36,7 @@ describe('AccessKeysPanel', () => {
     render(<AccessKeysPanel />);
 
     const button = await screen.findByRole('button', { name: 'Create key' });
-    await user.type(screen.getByLabelText('Key name'), 'Claude');
+    await user.type(screen.getByLabelText('Name for this key'), 'Claude');
     expect(button).toBeDisabled();
     await user.click(screen.getByLabelText('Tests (db_a, db_b)'));
     await user.click(button);
@@ -43,6 +44,35 @@ describe('AccessKeysPanel', () => {
     expect(api.post).toHaveBeenCalledWith('/api/access-keys', { name: 'Claude', groupIds: ['g1'] });
     expect(await screen.findByText('sqlp_secret')).toBeInTheDocument();
     expect(screen.getByText(/claude mcp add .*\/mcp --header "Authorization: Bearer sqlp_secret"/)).toBeInTheDocument();
+  });
+
+  it('lets a key create databases only when asked to', async () => {
+    const user = userEvent.setup();
+    api.post.mockResolvedValue({ success: true, data: { id: 'k1', name: 'Claude', key: 'sqlp_secret' } });
+    render(<AccessKeysPanel />);
+
+    await user.type(await screen.findByLabelText('Name for this key'), 'Claude');
+    expect(screen.queryByLabelText(/SQL Server login/)).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText(/create its own test databases on Docker/));
+    for (const field of [screen.getByLabelText('Name for this key'), screen.getByLabelText(/SQL Server login/)]) {
+      expect(field).toHaveAttribute('autocomplete', 'off');
+      expect(field).toHaveAttribute('data-1p-ignore');
+    }
+    await user.type(screen.getByLabelText(/SQL Server login/), 'tester');
+    await user.click(screen.getByRole('button', { name: 'Create key' }));
+
+    expect(api.post).toHaveBeenCalledWith('/api/access-keys',
+      { name: 'Claude', groupIds: [], createProfileId: 'p1', databaseLogin: 'tester' });
+  });
+
+  it('shows which login a key gives its databases to', async () => {
+    keys = [
+      { id: 'k1', name: 'With', groupIds: [], createProfileId: 'p1', databaseLogin: 'tester', lastUsedAt: null },
+      { id: 'k2', name: 'Without', groupIds: [], createProfileId: 'p1', databaseLogin: null, lastUsedAt: null }
+    ];
+    render(<AccessKeysPanel />);
+    expect(await screen.findByText(/may create databases on Docker, owned by SQL Server login "tester"/)).toBeInTheDocument();
+    expect(screen.getByText(/on Docker, with no SQL Server login given access/)).toBeInTheDocument();
   });
 
   it('revokes only after a second click', async () => {
@@ -61,7 +91,7 @@ describe('AccessKeysPanel', () => {
     const user = userEvent.setup();
     api.post.mockResolvedValue({ success: false, error: 'Nope' });
     render(<AccessKeysPanel />);
-    await user.type(await screen.findByLabelText('Key name'), 'x');
+    await user.type(await screen.findByLabelText('Name for this key'), 'x');
     await user.click(screen.getByLabelText('Real (db_c)'));
     await user.click(screen.getByRole('button', { name: 'Create key' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Nope');

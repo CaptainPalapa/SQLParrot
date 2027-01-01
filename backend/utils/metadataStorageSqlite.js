@@ -168,6 +168,27 @@ class MetadataStorage {
         )
       `);
 
+      // Set when a key may create its own databases: where, and for which SQL Server login
+      for (const column of ['create_profile_id', 'database_login']) {
+        try {
+          db.exec(`ALTER TABLE access_keys ADD COLUMN ${column} TEXT`);
+        } catch (error) {
+          if (!error.message.includes('duplicate column')) throw error;
+        }
+      }
+
+      // Databases a key created. create_date is SQL Server's, and tells the database
+      // apart from a later one with the same name.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS created_databases (
+          key_id TEXT NOT NULL,
+          group_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          create_date TEXT NOT NULL,
+          PRIMARY KEY (group_id, name)
+        )
+      `);
+
       // What last went wrong with a group. "failed" means a restore did not finish.
       db.exec(`
         CREATE TABLE IF NOT EXISTS group_errors (
@@ -1808,6 +1829,7 @@ class MetadataStorage {
     try {
       const db = this.getDb();
       db.prepare('DELETE FROM groups WHERE id = ?').run(groupId);
+      db.prepare('DELETE FROM created_databases WHERE group_id = ?').run(groupId);
       return { success: true };
     } catch (error) {
       console.error(`❌ Failed to delete group: ${error.message}`);
@@ -1909,22 +1931,28 @@ class MetadataStorage {
   // Access key methods throw on a database error, so a failed lookup is never
   // mistaken for "no such key" or "no keys exist"
 
-  createAccessKey({ name, groupIds, keyHash }) {
-    const record = { id: crypto.randomUUID(), name, groupIds, createdAt: new Date().toISOString(), lastUsedAt: null };
+  createAccessKey({ name, groupIds, keyHash, createProfileId = null, databaseLogin = null }) {
+    const record = {
+      id: crypto.randomUUID(), name, groupIds, createProfileId, databaseLogin,
+      createdAt: new Date().toISOString(), lastUsedAt: null
+    };
     this.getDb().prepare(`
-      INSERT INTO access_keys (id, name, key_hash, group_ids, created_at) VALUES (?, ?, ?, ?, ?)
-    `).run(record.id, name, keyHash, JSON.stringify(groupIds), record.createdAt);
+      INSERT INTO access_keys (id, name, key_hash, group_ids, create_profile_id, database_login, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(record.id, name, keyHash, JSON.stringify(groupIds), createProfileId, databaseLogin, record.createdAt);
     return record;
   }
 
   getAccessKeys() {
     return this.getDb()
-      .prepare('SELECT id, name, group_ids, created_at, last_used_at FROM access_keys ORDER BY created_at')
+      .prepare('SELECT id, name, group_ids, create_profile_id, database_login, created_at, last_used_at FROM access_keys ORDER BY created_at')
       .all()
       .map(row => ({
         id: row.id,
         name: row.name,
         groupIds: JSON.parse(row.group_ids),
+        createProfileId: row.create_profile_id,
+        databaseLogin: row.database_login,
         createdAt: row.created_at,
         lastUsedAt: row.last_used_at
       }));
@@ -1932,14 +1960,53 @@ class MetadataStorage {
 
   /**
    * Find the key with this hash and note that it was used
-   * @returns {Object|null} { id, name, groupIds }
+   * @returns {Object|null} { id, name, groupIds, createProfileId, databaseLogin }
    */
   findAccessKey(keyHash) {
     const db = this.getDb();
-    const row = db.prepare('SELECT id, name, group_ids FROM access_keys WHERE key_hash = ?').get(keyHash);
+    const row = db.prepare('SELECT * FROM access_keys WHERE key_hash = ?').get(keyHash);
     if (!row) return null;
     db.prepare('UPDATE access_keys SET last_used_at = ? WHERE id = ?').run(new Date().toISOString(), row.id);
-    return { id: row.id, name: row.name, groupIds: JSON.parse(row.group_ids) };
+    return {
+      id: row.id,
+      name: row.name,
+      groupIds: JSON.parse(row.group_ids),
+      createProfileId: row.create_profile_id,
+      databaseLogin: row.database_login
+    };
+  }
+
+  /** Every group on one connection profile, whether or not it is the active one. */
+  getGroupsOnProfile(profileId) {
+    return this.getDb().prepare('SELECT id, name, databases FROM groups WHERE profile_id = ?').all(profileId)
+      .map(row => ({ id: row.id, name: row.name, databases: JSON.parse(row.databases) }));
+  }
+
+  /** Record databases a key created, as a group that the key may use. All or nothing. */
+  addCreatedGroup({ keyId, profileId, name, databases }) {
+    const db = this.getDb();
+    const id = `group-${crypto.randomUUID()}`;
+    db.transaction(() => {
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO groups (id, name, databases, profile_id, created_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(id, name, JSON.stringify(databases.map(d => d.name)), profileId, this.userName, now, now);
+      const add = db.prepare('INSERT INTO created_databases (key_id, group_id, name, create_date) VALUES (?, ?, ?, ?)');
+      databases.forEach(d => add.run(keyId, id, d.name, d.createDate));
+      // Fails if the key was revoked meanwhile, which undoes the rest
+      const { group_ids: groupIds } = db.prepare('SELECT group_ids FROM access_keys WHERE id = ?').get(keyId);
+      db.prepare('UPDATE access_keys SET group_ids = ? WHERE id = ?').run(JSON.stringify([...JSON.parse(groupIds), id]), keyId);
+    })();
+    return { id, name, databases: databases.map(d => d.name) };
+  }
+
+  /** Databases this key created, as [{ groupId, name, createDate }] */
+  getCreatedDatabases(keyId) {
+    return this.getDb()
+      .prepare('SELECT group_id, name, create_date FROM created_databases WHERE key_id = ?')
+      .all(keyId)
+      .map(row => ({ groupId: row.group_id, name: row.name, createDate: row.create_date }));
   }
 
   deleteAccessKey(id) {

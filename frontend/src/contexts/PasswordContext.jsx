@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { api } from '../api/client';
+import { api, SESSION_ENDED_EVENT } from '../api/client';
 
 const PasswordContext = createContext();
 
@@ -15,6 +15,7 @@ export const usePassword = () => {
 export const PasswordProvider = ({ children }) => {
   const [passwordStatus, setPasswordStatus] = useState(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [sessionEnded, setSessionEnded] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
   const checkPasswordStatus = useCallback(async () => {
@@ -65,6 +66,19 @@ export const PasswordProvider = ({ children }) => {
     }
   }, []);
 
+  // Show the login page as soon as the server stops accepting this login
+  useEffect(() => {
+    const onSessionEnded = () => {
+      sessionStorage.removeItem('sessionToken');
+      setSessionEnded(true);
+      // Being refused means there is a password, even if this page loaded before it was set
+      setPasswordStatus({ status: 'set', passwordSet: true, passwordSkipped: false });
+      setIsAuthenticated(false);
+    };
+    window.addEventListener(SESSION_ENDED_EVENT, onSessionEnded);
+    return () => window.removeEventListener(SESSION_ENDED_EVENT, onSessionEnded);
+  }, []);
+
   // Check password status on mount
   useEffect(() => {
     checkPasswordStatus();
@@ -82,6 +96,7 @@ export const PasswordProvider = ({ children }) => {
         if (response.data?.sessionToken) {
           sessionStorage.setItem('sessionToken', response.data.sessionToken);
         }
+        setSessionEnded(false);
         setIsAuthenticated(true);
         return { success: true };
       } else {
@@ -200,6 +215,7 @@ export const PasswordProvider = ({ children }) => {
   const value = {
     passwordStatus,
     isAuthenticated,
+    sessionEnded,
     isLoading,
     checkPassword,
     setPassword,

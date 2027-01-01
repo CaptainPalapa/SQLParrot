@@ -2,7 +2,7 @@
 // ABOUTME: Usage: SQL_SERVER, SQL_PORT, SQL_USERNAME, SQL_PASSWORD, SNAPSHOT_PATH, then `npm run test:live`
 
 // Kept out of Jest on purpose: it needs a live server. It creates three databases
-// named sptest_<random>_*, starts the backend with its own empty metadata store,
+// named sptest_<random>_* and a login named sptest_<random>_login, starts the backend with its own empty metadata store,
 // and drops everything it created at the end. It never calls the verify or cleanup
 // endpoints, because those act on every snapshot on the server.
 
@@ -69,11 +69,12 @@ async function checkAccessKeys({ group, query, values, setValue, all, mine }) {
   const privateGroup = (await api('POST', '/api/groups', { name: `sptest${tag}private`, databases: [outside] })).data;
   const { key } = (await api('POST', '/api/access-keys', { name: 'live-test', groupIds: [group.id] })).data;
   const asKey = (method, route, body) => send(method, route, body, { Authorization: `Bearer ${key}` });
-  const cli = (...args) => new Promise((resolve) => {
+  const cliWith = (accessKey, ...args) => new Promise((resolve) => {
     execFile(process.execPath, [path.join(__dirname, '..', 'cli', 'sqlparrot.js'), ...args, '--json'],
-      { env: { ...process.env, SQLPARROT_URL: API, SQLPARROT_KEY: key } },
+      { env: { ...process.env, SQLPARROT_URL: API, SQLPARROT_KEY: accessKey } },
       (error, stdout) => resolve({ code: error ? error.code : 0, out: JSON.parse(stdout) }));
   });
+  const cli = (...args) => cliWith(key, ...args);
 
   await setValue('start');
   check('key: snapshot three databases', (await cli('snapshot', group.name, 'start')).code, 0);
@@ -145,6 +146,37 @@ async function checkAccessKeys({ group, query, values, setValue, all, mine }) {
   check('key: running it again works', (await cli('rollback', group.name)).code, 0);
   check('key: and everything is back', await values(), all('start'));
   check('key: the group is ready again', (await cli('status', group.name)).out.state, 'ready');
+
+  // A key that makes its own databases, for a login with no other rights
+  const login = `sptest_${tag}_login`;
+  const loginPassword = `${crypto.randomBytes(12).toString('hex')}!Aa`;
+  await query(`CREATE LOGIN [${login}] WITH PASSWORD = '${loginPassword}'`);
+  const [profile] = (await api('GET', '/api/profiles')).data;
+  const creator = (await api('POST', '/api/access-keys', { name: 'creator', createProfileId: profile.id, databaseLogin: login })).data.key;
+  const creatorCli = (...args) => cliWith(creator, ...args);
+  const ownDb = `sptest_${tag}_own`;
+  const exists = async () => (await query(`SELECT COUNT(*) AS n FROM sys.databases WHERE name = '${ownDb}'`))[0].n;
+  check('creator: an existing database is refused', [(await creatorCli('create', 'Own', ownDb, outside)).code, await exists()], [1, 0]);
+  check('creator: creates a database', [(await creatorCli('create', 'Own', ownDb)).code, await exists()], [0, 1]);
+  const asLogin = async (text) => {
+    const pool = await new sql.ConnectionPool({ ...connection, user: login, password: loginPassword, database: ownDb }).connect();
+    try {
+      return (await pool.request().query(text)).recordset;
+    } finally {
+      await pool.close();
+    }
+  };
+  await asLogin("CREATE TABLE dbo.items (value NVARCHAR(50)); INSERT INTO dbo.items VALUES ('start')");
+  check('creator: snapshots it', (await creatorCli('snapshot', 'Own', 'built')).code, 0);
+  await asLogin("UPDATE dbo.items SET value = 'changed'");
+  check('creator: rolls it back', (await creatorCli('rollback', 'Own')).code, 0);
+  check('creator: the login still works, and the data is back', await asLogin('SELECT value FROM dbo.items'), [{ value: 'start' }]);
+  check('creator: deletes it, with its snapshot', [(await creatorCli('drop', 'Own')).code, await exists()], [0, 0]);
+
+  check('creator: creates it again', (await creatorCli('create', 'Own', ownDb)).code, 0);
+  await query(`DROP DATABASE [${ownDb}]`);
+  await query(`CREATE DATABASE [${ownDb}]`);
+  check('creator: leaves alone a database that took its place', [(await creatorCli('drop', 'Own')).code, await exists()], [1, 1]);
 
   await api('DELETE', `/api/groups/${privateGroup.id}`);
   const halfGroup = (await api('POST', '/api/groups', { name: `sptest${tag}half`, databases: [outside, `sptest_${tag}_missing`] })).data;
@@ -263,6 +295,7 @@ async function main() {
       SELECT name FROM sys.databases WHERE name LIKE '%sptest[_]${tag}%'
       ORDER BY CASE WHEN source_database_id IS NULL THEN 1 ELSE 0 END`);
     for (const { name } of leftovers) await query(`DROP DATABASE [${name}]`);
+    await query(`IF SUSER_ID('sptest_${tag}_login') IS NOT NULL DROP LOGIN [sptest_${tag}_login]`);
     const after = before && (await others());
     await admin.close();
     fs.rmSync(workDir, { recursive: true, force: true });

@@ -218,7 +218,87 @@ async function restoreSnapshotSet(pool, targets) {
   return { restored, failed, unusable };
 }
 
+/** Is there such a login on the server? */
+async function loginExists(pool, login) {
+  const result = await pool.request().query(`SELECT SUSER_ID(${quoteText(login)}) AS id`);
+  return result.recordset[0].id !== null;
+}
+
+/** When each of these databases was created. A missing database is left out. */
+async function readCreateDates(pool, names) {
+  const result = await pool.request().query(`
+    SELECT name, CONVERT(VARCHAR(30), create_date, 126) AS create_date
+    FROM sys.databases
+    WHERE name IN (${names.map(quoteText).join(', ')}) AND source_database_id IS NULL
+  `);
+  return new Map(result.recordset.map((row) => [row.name.toLowerCase(), row.create_date]));
+}
+
+/**
+ * Create empty databases, or none. The login, if given, becomes an owner of each.
+ * @returns {Array<{name: string, createDate: string}>}
+ */
+async function createDatabases(pool, names, login) {
+  const created = [];
+  try {
+    for (const name of names) {
+      await pool.request().query(`CREATE DATABASE ${quoteName(name)}`);
+      const createDate = (await readCreateDates(pool, [name])).get(name.toLowerCase());
+      created.push({ name, createDate });
+      if (login) {
+        // Our own login already owns the database, and a sysadmin can use every one
+        await pool.request().query(`
+          IF SUSER_SID(${quoteText(login)}) <> SUSER_SID() AND ISNULL(IS_SRVROLEMEMBER('sysadmin', ${quoteText(login)}), 0) = 0
+            EXEC ${quoteName(name)}.sys.sp_executesql ${quoteText(`
+              CREATE USER ${quoteName(login)} FOR LOGIN ${quoteName(login)};
+              ALTER ROLE db_owner ADD MEMBER ${quoteName(login)};`)}
+        `);
+      }
+    }
+    return created;
+  } catch (error) {
+    const { failed } = await dropCreatedDatabases(pool, created);
+    if (failed.length > 0) {
+      error.message += ` Could not remove these again: ${failed.map((f) => f.name).join(', ')}.`;
+    }
+    throw error;
+  }
+}
+
+/**
+ * Drop databases made by createDatabases. Each is dropped only if its creation date
+ * still matches, so one that replaced it under the same name is never touched.
+ */
+async function dropCreatedDatabases(pool, databases) {
+  const dropped = [];
+  const failed = [];
+  for (const { name, createDate } of databases) {
+    const stillOurs = `EXISTS (SELECT 1 FROM sys.databases WHERE name = ${quoteText(name)}
+      AND CONVERT(VARCHAR(30), create_date, 126) = ${quoteText(createDate)})`;
+    try {
+      await withRetries(`Dropping ${name}`, () => pool.request().query(`
+        IF ${stillOurs}
+        BEGIN
+          IF DATABASEPROPERTYEX(${quoteText(name)}, 'Status') = 'ONLINE'
+            ALTER DATABASE ${quoteName(name)} SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+          DROP DATABASE ${quoteName(name)};
+        END
+      `));
+      dropped.push(name);
+    } catch (error) {
+      failed.push({ name, error: error.message });
+      await pool.request().query(`IF ${stillOurs} ALTER DATABASE ${quoteName(name)} SET MULTI_USER WITH ROLLBACK IMMEDIATE`)
+        .catch((reopenError) => console.error(`Could not reopen ${name}: ${reopenError.message}`));
+    }
+  }
+  return { dropped, failed };
+}
+
 module.exports = {
+  loginExists,
+  readCreateDates,
+  createDatabases,
+  dropCreatedDatabases,
   openPool,
   openSnapshotPool,
   listSnapshotsOf,

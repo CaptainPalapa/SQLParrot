@@ -9,7 +9,11 @@ const {
   dropSnapshots,
   createSnapshotSet,
   restoreSnapshotSet,
-  findGroupProblems
+  findGroupProblems,
+  loginExists,
+  readCreateDates,
+  createDatabases,
+  dropCreatedDatabases
 } = require('./utils/snapshotOperations');
 const { generateAccessKey, hashAccessKey, readAccessKey, matchAllowedRequest } = require('./utils/accessKeys');
 const { createMcpEndpoint } = require('./utils/mcpEndpoint');
@@ -3068,8 +3072,10 @@ app.post('/api/access-keys', async (req, res) => {
     if (!name) {
       return res.status(400).json(createErrorResponse('A name is required'));
     }
-    if (groupIds.length === 0) {
-      return res.status(400).json(createErrorResponse('Choose at least one group'));
+    const createProfileId = req.body?.createProfileId || null;
+    const databaseLogin = (createProfileId && typeof req.body.databaseLogin === 'string' && req.body.databaseLogin.trim()) || null;
+    if (groupIds.length === 0 && !createProfileId) {
+      return res.status(400).json(createErrorResponse('Choose at least one group, or let the key create its own databases'));
     }
     if (!groupIds.every(id => typeof id === 'string' && metadataStorage.getGroupById(id))) {
       return res.status(400).json(createErrorResponse('One of the chosen groups does not exist'));
@@ -3084,8 +3090,34 @@ app.post('/api/access-keys', async (req, res) => {
       ));
     }
 
+    // A browser or password manager can put the password in the wrong field. The name is
+    // shown on screen and kept in the history, so the password must never become one.
+    const { settings } = await metadataStorage.getSettings();
+    if (settings?.passwordHash && await bcrypt.compare(name, settings.passwordHash)) {
+      return res.status(400).json(createErrorResponse(
+        "That name is SQL Parrot's password. Choose another, because key names are shown on screen. If you didn't type it, your browser or password manager filled it in."
+      ));
+    }
+
+    if (createProfileId) {
+      const profile = metadataStorage.getProfile(createProfileId);
+      if (!profile) {
+        return res.status(400).json(createErrorResponse('The chosen connection does not exist'));
+      }
+      if (databaseLogin) {
+        const pool = await openPool(configFromProfile(profile));
+        try {
+          if (!await loginExists(pool, databaseLogin)) {
+            return res.status(400).json(createErrorResponse(`There is no SQL Server login named '${databaseLogin}'`));
+          }
+        } finally {
+          await pool.close();
+        }
+      }
+    }
+
     const key = generateAccessKey();
-    const record = metadataStorage.createAccessKey({ name, groupIds, keyHash: hashAccessKey(key) });
+    const record = metadataStorage.createAccessKey({ name, groupIds, keyHash: hashAccessKey(key), createProfileId, databaseLogin });
     await addToHistory({ type: 'create_access_key', accessKeyName: name });
     res.json(createSuccessResponse({ ...record, key }, [`Access key '${name}' created`]));
   } catch (error) {
@@ -3093,6 +3125,128 @@ app.post('/api/access-keys', async (req, res) => {
     res.status(500).json(createErrorResponse('Failed to create access key', 500));
   }
 });
+
+// Databases a key creates for itself. Each set is a group like any other, except that
+// the key may also delete it. Letters, digits and underscores keep the names safe to
+// use in file names, and short enough for a snapshot's name to fit.
+const CREATED_DATABASE_NAME = /^[a-z][a-z0-9_]{0,59}$/i;
+const MAX_CREATED_DATABASES = 20;
+
+app.post('/api/created-groups', async (req, res) => {
+  const refuse = (status, message) => res.status(status).json(createErrorResponse(message, status));
+  let claim = null;
+  let pool = null;
+  try {
+    const key = req.accessKey;
+    if (!key?.createProfileId) {
+      return refuse(403, 'This needs an access key that may create databases. A person allows that when making the key.');
+    }
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const databases = Array.isArray(req.body?.databases) ? req.body.databases : [];
+    const lower = (text) => String(text).toLowerCase();
+
+    if (!name || name.length > 60) return refuse(400, 'A group name of up to 60 characters is required');
+    if (databases.length === 0) return refuse(400, 'Name at least one database to create');
+    const badName = databases.find(db => typeof db !== 'string' || !CREATED_DATABASE_NAME.test(db));
+    if (badName !== undefined) {
+      return refuse(400, `'${badName}' cannot be used. A database name starts with a letter, and has up to 60 letters, digits and underscores.`);
+    }
+    if (new Set(databases.map(lower)).size < databases.length) return refuse(400, 'Each database can be named only once');
+
+    const profile = metadataStorage.getProfile(key.createProfileId);
+    if (!profile) return refuse(409, 'The connection this key creates databases on no longer exists.');
+    const config = configFromProfile(profile);
+
+    const claimed = claimDatabases({ group: { name, databases }, config }, 'creating databases');
+    if (claimed.busy) return sendBusy(res, claimed.busy);
+    claim = claimed;
+
+    const total = metadataStorage.getCreatedDatabases(key.id).length + databases.length;
+    if (total > MAX_CREATED_DATABASES) {
+      return refuse(409, `A key can have ${MAX_CREATED_DATABASES} databases of its own at a time. Delete some first.`);
+    }
+    const groups = metadataStorage.getGroupsOnProfile(profile.id);
+    if (groups.some(g => lower(g.name) === lower(name))) return refuse(409, `There is already a group named '${name}'.`);
+    const wanted = new Set(databases.map(lower));
+    const taken = groups.flatMap(g => g.databases).find(db => wanted.has(lower(db)));
+    if (taken) return refuse(409, `Database '${taken}' already belongs to a group.`);
+
+    pool = await openSnapshotPool(config);
+    const created = await createDatabases(pool, databases, key.databaseLogin);
+    let group;
+    try {
+      group = metadataStorage.addCreatedGroup({ keyId: key.id, profileId: profile.id, name, databases: created });
+    } catch (error) {
+      await dropCreatedDatabases(pool, created);
+      throw error;
+    }
+
+    await addToHistory({
+      type: 'create_databases', ...accessKeyAttribution(req), groupName: name, databaseCount: databases.length, databases
+    });
+    res.json(createSuccessResponse({ group, databaseLogin: key.databaseLogin }));
+  } catch (error) {
+    console.error('Error creating databases:', error);
+    refuse(500, `Could not create the databases, so none were kept: ${error.message}`);
+  } finally {
+    claim?.release();
+    await pool?.close();
+  }
+});
+
+app.delete('/api/created-groups/:id', holdingGroup('deleting databases', groupInPath, async (req, res) => {
+  const refuse = (status, message) => res.status(status).json(createErrorResponse(message, status));
+  let pool = null;
+  try {
+    const { id } = req.params;
+    const created = req.accessKey ? metadataStorage.getCreatedDatabases(req.accessKey.id).filter(d => d.groupId === id) : [];
+    if (created.length === 0) {
+      return refuse(403, 'Only the key that created these databases can delete them this way.');
+    }
+    const { group, config } = await getGroupTarget(id);
+    const names = created.map(d => d.name);
+    if (JSON.stringify([...group.databases].sort()) !== JSON.stringify([...names].sort())) {
+      return refuse(409, `A person has changed which databases are in '${group.name}', so a person has to delete it.`);
+    }
+
+    pool = await openSnapshotPool(config);
+    const createDates = await readCreateDates(pool, names);
+    const replaced = created.filter(d => (createDates.get(d.name.toLowerCase()) ?? d.createDate) !== d.createDate);
+    if (replaced.length > 0) {
+      return refuse(409, `Nothing was deleted. These are not the databases this key created, though they have the same name: ${replaced.map(d => d.name).join(', ')}`);
+    }
+    const snapshots = await metadataStorage.getSnapshotsForGroup(id);
+    const ownNames = new Set(snapshots.flatMap(snapshotDatabaseNames));
+    const external = (await listSnapshotsOf(pool, names)).filter(s => !ownNames.has(s.snapshot_name));
+    if (external.length > 0) {
+      return refuse(409, `Nothing was deleted. Snapshots made outside SQL Parrot are in the way: ${external.map(s => s.snapshot_name).join(', ')}`);
+    }
+
+    const { failed: keptSnapshots } = await dropSnapshots(pool, [...ownNames]);
+    if (keptSnapshots.length > 0) {
+      return refuse(500, `Could not remove the snapshots, so the databases were kept: ${keptSnapshots.map(f => f.error).join(' ')}`);
+    }
+    for (const snapshot of snapshots) await metadataStorage.deleteSnapshot(snapshot.id);
+
+    const { dropped, failed } = await dropCreatedDatabases(pool, created);
+    if (failed.length > 0) {
+      return refuse(500, `Could not delete ${failed.map(f => `${f.name} (${f.error})`).join(', ')}. Deleted: ${dropped.join(', ') || 'none'}. You can run this again.`);
+    }
+    metadataStorage.clearGroupError(id);
+    const removed = await metadataStorage.deleteGroup(id);
+    if (!removed.success) throw new Error(removed.error);
+
+    await addToHistory({
+      type: 'delete_databases', ...accessKeyAttribution(req), groupName: group.name, databaseCount: names.length, databases: names
+    });
+    res.json(createSuccessResponse({ deleted: names }));
+  } catch (error) {
+    console.error('Error deleting created databases:', error);
+    refuse(500, `Could not delete the databases: ${error.message}`);
+  } finally {
+    await pool?.close();
+  }
+}));
 
 app.delete('/api/access-keys/:id', async (req, res) => {
   try {

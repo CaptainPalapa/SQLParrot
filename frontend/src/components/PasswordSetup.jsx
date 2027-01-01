@@ -87,6 +87,7 @@ const PasswordSetup = ({ onComplete }) => {
             <FormInput
               label="Password"
               type="password"
+              autoComplete="new-password"
               value={password}
               onChange={setPassword}
               placeholder="Enter password (minimum 6 characters)"
@@ -97,6 +98,7 @@ const PasswordSetup = ({ onComplete }) => {
             <FormInput
               label="Confirm Password"
               type="password"
+              autoComplete="new-password"
               value={confirm}
               onChange={setConfirm}
               placeholder="Confirm password"

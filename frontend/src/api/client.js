@@ -67,6 +67,9 @@ const normalizeResponse = (endpoint, response) => {
   return response;
 };
 
+// Fired when the server no longer accepts this login: it expired, or SQL Parrot restarted
+export const SESSION_ENDED_EVENT = 'sqlparrot:session-ended';
+
 /**
  * Make an API call
  * @param {string} endpoint - API endpoint path (e.g., '/api/groups')
@@ -99,8 +102,13 @@ export async function apiCall(endpoint, options = {}) {
 
   const response = await fetch(endpoint, fetchOptions);
 
-  // Handle 401 Unauthorized - password required
-  if (response.status === 401) {
+  // Handle 401 Unauthorized - password required. Under /api/auth it means a wrong password
+  // was typed, and the answer says so, which is handled below with the other errors.
+  if (response.status === 401 && !endpoint.startsWith('/api/auth/')) {
+    // A late answer to an old login must not end a newer one
+    if (sessionStorage.getItem('sessionToken') === sessionToken) {
+      window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
+    }
     return {
       success: false,
       data: null,
