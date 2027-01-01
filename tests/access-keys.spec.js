@@ -472,6 +472,11 @@ describe('databases a key creates', () => {
     expect(fake.dropped()).toEqual([]);
   });
 
+  it('remembers and lists the login', async () => {
+    const listed = (await asPerson(request(app).get('/api/access-keys'))).body.data.find((k) => k.name === 'Creator');
+    expect(listed).toMatchObject({ createProfileId: mine.profileId, databaseLogin: 'tester' });
+  });
+
   it('refuses to make a key for a login that does not exist', async () => {
     const res = await asPerson(request(app).post('/api/access-keys'))
       .send({ name: 'x', createProfileId: mine.profileId, databaseLogin: 'nobody' });

@@ -74,13 +74,14 @@ const AccessKeysPanel = () => {
     if (newKey?.id === id) setNewKey(null);
   });
 
-  const describeAccess = ({ groupIds, createProfileId }) => {
+  const describeAccess = ({ groupIds, createProfileId, databaseLogin: login }) => {
     const names = groupIds.map(id => groups.find(g => g.id === id)?.name).filter(Boolean);
     const hidden = groupIds.length - names.length;
     if (hidden > 0) names.push(`${hidden} deleted or on another connection`);
     if (createProfileId) {
       const profile = profiles.find(p => p.id === createProfileId);
-      names.push(`may create databases on ${profile?.name ?? 'a deleted connection'}`);
+      const access = login ? `owned by SQL Server login "${login}"` : 'with no SQL Server login given access';
+      names.push(`may create databases on ${profile?.name ?? 'a deleted connection'}, ${access}`);
     }
     return names.join(', ');
   };
@@ -149,7 +150,12 @@ const AccessKeysPanel = () => {
         <p className="text-sm text-secondary-700 dark:text-secondary-300">Create a group first, then come back to make a key for it.</p>
       ) : (
         <form onSubmit={create} className="space-y-4">
-          <FormInput id="accessKeyName" label="Key name" value={name} onChange={setName} placeholder="Claude" />
+          <div>
+            <FormInput id="accessKeyName" label="Name for this key" value={name} onChange={setName} placeholder="For example, Claude" />
+            <p className="text-xs text-secondary-500 dark:text-secondary-400 mt-1">
+              Any name you like, to tell your keys apart here and in the history. It is not a SQL Server login.
+            </p>
+          </div>
           {groups.length > 0 && <fieldset>
             <legend className="text-sm font-medium text-secondary-700 dark:text-secondary-300 mb-2">Groups it may use</legend>
             {groups.map((group) => (
@@ -172,12 +178,13 @@ const AccessKeysPanel = () => {
             <div>
               <FormInput
                 id="accessKeyDatabaseLogin"
-                label="SQL Server login to give access to those databases (optional)"
+                label="SQL Server login your tests use (optional)"
                 value={databaseLogin}
                 onChange={setDatabaseLogin}
               />
               <p className="text-xs text-secondary-500 dark:text-secondary-400 mt-1">
-                The login your tests connect with. It becomes owner of the databases this key creates, and no others.
+                An existing login. It becomes owner of the databases this key creates, and no others. Without one, only
+                SQL Parrot&apos;s own login and administrators can open them.
               </p>
             </div>
           )}
