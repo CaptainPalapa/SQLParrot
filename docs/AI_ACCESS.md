@@ -2,7 +2,7 @@
 
 An AI agent or a test script can take, restore and remove snapshots by itself, but only in the groups a person has chosen for it. Use this to put test data back between test runs.
 
-There are two ways in: an HTTP API, and a small command line tool that calls it.
+There are three ways in, with the same rules: an MCP server for AI clients, a small command line tool, and the HTTP API behind both.
 
 ## Set it up (a person does this once)
 
@@ -23,6 +23,29 @@ Only choose groups of test databases. A restore throws away everything since the
 These limits only hold if the agent has no other way in. Do not give it the SQL Server login, and keep it away from SQL Parrot's `data` folder and `.env` file, which contain that login.
 
 A key works with the SQL Server its group was created on, whichever connection is active on screen. Every action is recorded in the history with the key's name.
+
+## MCP
+
+SQL Parrot is itself the MCP server, at `/mcp`. There is nothing to install. In Claude Code:
+
+```bash
+claude mcp add --transport http sqlparrot http://localhost:3000/mcp --header "Authorization: Bearer sqlp_..."
+```
+
+Any other client that supports MCP over HTTP needs the same address and header.
+
+| Tool | What it does |
+|---|---|
+| `list_groups` | List the groups this key can use |
+| `group_status` | Ready, busy or failed, with the newest snapshot and the last error |
+| `list_snapshots` | List a group's snapshots, newest first |
+| `take_snapshot` | Take a snapshot of every database in the group |
+| `rollback` | Put every database back (default: the newest snapshot) |
+| `delete_snapshot` | Remove a snapshot and leave the databases alone |
+
+A tool answers when the work is finished, and reports progress every 10 seconds to clients that ask for it. If the client gives up first, the work carries on; check `group_status` before doing anything else.
+
+`rollback` and `delete_snapshot` are marked as destructive, so many clients ask a person before each one. Allow them in the client if the agent should work alone.
 
 ## Command line
 

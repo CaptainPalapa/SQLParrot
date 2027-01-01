@@ -12,6 +12,7 @@ const {
   findGroupProblems
 } = require('./utils/snapshotOperations');
 const { generateAccessKey, hashAccessKey, readAccessKey, matchAllowedRequest } = require('./utils/accessKeys');
+const { createMcpEndpoint } = require('./utils/mcpEndpoint');
 
 // Standardized API response utility
 const createApiResponse = (success, data = null, messages = {}) => {
@@ -290,6 +291,13 @@ async function requirePasswordAuth(req, res, next) {
 }
 
 app.use(requirePasswordAuth);
+
+// Tools for AI clients. Always needs an access key, even when no password is set
+app.all('/mcp', createMcpEndpoint((req) => {
+  const token = readAccessKey(req);
+  const record = token && metadataStorage.findAccessKey(hashAccessKey(token));
+  return record ? { token, record } : null;
+}));
 
 // API routes will be defined here
 
@@ -3302,8 +3310,9 @@ app.use(express.static(frontendDistPath, {
 // This must be after all API routes
 // Express 5 requires named wildcards - use /*splat instead of *
 app.get('/*splat', (req, res) => {
-  // Don't serve index.html for API routes
-  if (req.path.startsWith('/api/')) {
+  // Don't serve index.html for API routes, or for the sign-in documents an MCP client
+  // looks for under .well-known when its key is refused
+  if (req.path.startsWith('/api/') || req.path.startsWith('/.well-known/')) {
     return res.status(404).json({
       success: false,
       error: 'API endpoint not found'

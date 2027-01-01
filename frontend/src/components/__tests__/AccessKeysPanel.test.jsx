@@ -42,6 +42,7 @@ describe('AccessKeysPanel', () => {
 
     expect(api.post).toHaveBeenCalledWith('/api/access-keys', { name: 'Claude', groupIds: ['g1'] });
     expect(await screen.findByText('sqlp_secret')).toBeInTheDocument();
+    expect(screen.getByText(/claude mcp add .*\/mcp --header "Authorization: Bearer sqlp_secret"/)).toBeInTheDocument();
   });
 
   it('revokes only after a second click', async () => {

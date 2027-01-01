@@ -1,5 +1,5 @@
 // ABOUTME: What an access key can and cannot do, run against real SQLite storage
-// ABOUTME: Also covers the command line tool, pointed at the same app over HTTP
+// ABOUTME: Also covers the command line tool and the MCP server, over HTTP to the same app
 
 const fs = require('fs');
 const os = require('os');
@@ -13,6 +13,7 @@ process.chdir(workDir);
 jest.mock('mssql');
 const sql = require('mssql');
 const request = require('supertest');
+const { Client, StreamableHTTPClientTransport } = require('@modelcontextprotocol/client');
 const { createFakeSqlServer } = require('./helpers/fakeSqlServer');
 const MetadataStorage = require('../backend/utils/metadataStorageSqlite');
 const app = require('../backend/server');
@@ -348,6 +349,99 @@ describe('the command line tool', () => {
     await expect(run('rollback')).rejects.toMatchObject({ exitCode: 2 });
     await expect(run('groups', '--nope')).rejects.toMatchObject({ exitCode: 2 });
     await expect(cli.run(['groups'], {})).rejects.toMatchObject({ exitCode: 2 });
+  });
+});
+
+describe('the MCP server', () => {
+  const url = () => new URL(`http://127.0.0.1:${server.address().port}/mcp`);
+  const clients = [];
+
+  async function connect(versionNegotiation) {
+    const client = new Client({ name: 'test', version: '1' }, { versionNegotiation });
+    await client.connect(new StreamableHTTPClientTransport(url(), {
+      requestInit: { headers: { Authorization: `Bearer ${key}` } },
+    }));
+    clients.push(client);
+    return async (name, args = {}, options = {}) => {
+      const result = await client.callTool({ name, arguments: args }, options);
+      return { text: result.content[0].text, isError: Boolean(result.isError) };
+    };
+  }
+
+  afterEach(() => Promise.all(clients.splice(0).map((client) => client.close())));
+
+  it('needs a valid key', async () => {
+    const post = () => request(app).post('/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect((await post()).status).toBe(401);
+    expect((await asPerson(post())).status).toBe(401);
+    expect((await asKey(post(), 'sqlp_wrong')).status).toBe(401);
+    // Clients look here for a way to sign in; the web page would confuse them
+    expect((await request(app).get('/.well-known/oauth-protected-resource')).status).toBe(404);
+  });
+
+  it.each([
+    ['current clients', { mode: { pin: '2026-07-28' } }],
+    ['clients on the 2025 protocol', { mode: 'legacy' }],
+  ])('takes a snapshot and rolls back for %s', async (_label, versionNegotiation) => {
+    const call = await connect(versionNegotiation);
+    expect((await call('list_groups')).text).toBe('Mine  (db_a, db_b)\nOther Server  (db_a)');
+
+    // A name that looks like an option is still a name
+    expect((await call('take_snapshot', { group: 'mine', name: '--json' })).isError).toBe(false);
+    useSqlServer({ snapshots: await serverSnapshots() });
+    expect(await call('rollback', { group: 'Mine' }))
+      .toEqual({ text: 'Put db_a, db_b back to "--json". The snapshot was kept.', isError: false });
+    expect((await call('list_snapshots', { group: 'Mine' })).text).toContain('--json');
+
+    useSqlServer({ snapshots: await serverSnapshots(), databases: mine.databases });
+    expect((await call('delete_snapshot', { group: 'Mine', snapshot: '--json' })).isError).toBe(false);
+    expect((await call('group_status', { group: 'Mine' })).text).toContain('Mine: ready\nNo snapshot.');
+  });
+
+  it('cannot reach a group the key does not cover', async () => {
+    const call = await connect();
+    const refused = await call('take_snapshot', { group: 'group-theirs', name: 'x' });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).not.toContain('db_private');
+    expect(sql.connect).not.toHaveBeenCalled();
+  });
+
+  it('says what to do when the databases may be partly restored', async () => {
+    await storage.addSnapshot(snapshotFor('s1', mine));
+    useSqlServer({
+      snapshots: await serverSnapshots(),
+      failures: [{ match: /RESTORE DATABASE \[db_b\]/, error: new Error('no access') }],
+    });
+    const call = await connect();
+    const failed = await call('rollback', { group: 'Mine' });
+    expect(failed.isError).toBe(true);
+    expect(failed.text).toMatch(/db_b: no access[^]*Do not run tests/);
+    expect((await call('group_status', { group: 'Mine' })).text).toMatch(/Mine: failed[^]*Do not run tests/);
+  });
+
+  it('finishes a restore after the client gives up waiting', async () => {
+    await storage.addSnapshot(snapshotFor('s1', mine));
+    useSqlServer({ snapshots: await serverSnapshots(), databases: mine.databases });
+    let letGo;
+    const gate = new Promise((resolve) => { letGo = resolve; });
+    const answer = fake.pool.request().query;
+    fake.pool.request = () => ({
+      query: async (text) => {
+        if (/RESTORE DATABASE/.test(text)) await gate;
+        return answer(text);
+      },
+    });
+
+    const call = await connect();
+    await expect(call('rollback', { group: 'Mine' }, { timeout: 500 })).rejects.toThrow();
+    const busy = await call('take_snapshot', { group: 'Mine', name: 'x' });
+    expect(busy).toEqual({ isError: true, text: expect.stringMatching(/Busy[^]*try again when it is no longer busy/) });
+
+    letGo();
+    let status;
+    do status = (await call('group_status', { group: 'Mine' })).text; while (status.includes('Mine: busy'));
+    expect(status).toContain('Mine: ready');
+    expect(fake.restored()).toHaveLength(2);
   });
 });
 
