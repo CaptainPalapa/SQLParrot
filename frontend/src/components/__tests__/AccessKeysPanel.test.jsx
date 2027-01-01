@@ -19,7 +19,8 @@ describe('AccessKeysPanel', () => {
     vi.clearAllMocks();
     status = 'set';
     keys = [];
-    api.get.mockImplementation(async (route) => ({ success: true, data: route === '/api/groups' ? groups : keys }));
+    const answers = { '/api/groups': groups, '/api/profiles': [{ id: 'p1', name: 'Docker', isActive: true }] };
+    api.get.mockImplementation(async (route) => ({ success: true, data: answers[route] ?? keys }));
   });
 
   it('asks for a password before offering keys', async () => {
@@ -43,6 +44,21 @@ describe('AccessKeysPanel', () => {
     expect(api.post).toHaveBeenCalledWith('/api/access-keys', { name: 'Claude', groupIds: ['g1'] });
     expect(await screen.findByText('sqlp_secret')).toBeInTheDocument();
     expect(screen.getByText(/claude mcp add .*\/mcp --header "Authorization: Bearer sqlp_secret"/)).toBeInTheDocument();
+  });
+
+  it('lets a key create databases only when asked to', async () => {
+    const user = userEvent.setup();
+    api.post.mockResolvedValue({ success: true, data: { id: 'k1', name: 'Claude', key: 'sqlp_secret' } });
+    render(<AccessKeysPanel />);
+
+    await user.type(await screen.findByLabelText('Key name'), 'Claude');
+    expect(screen.queryByLabelText(/SQL Server login/)).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText(/create its own test databases on Docker/));
+    await user.type(screen.getByLabelText(/SQL Server login/), 'tester');
+    await user.click(screen.getByRole('button', { name: 'Create key' }));
+
+    expect(api.post).toHaveBeenCalledWith('/api/access-keys',
+      { name: 'Claude', groupIds: [], createProfileId: 'p1', databaseLogin: 'tester' });
   });
 
   it('revokes only after a second click', async () => {

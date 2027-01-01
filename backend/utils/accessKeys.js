@@ -1,5 +1,5 @@
 // ABOUTME: Access keys for AI agents and scripts: generating, hashing, and what they may call
-// ABOUTME: A key can only work with snapshots, and only in the groups it was given
+// ABOUTME: A key only works with snapshots in the groups it was given, and with databases it created
 
 const crypto = require('crypto');
 
@@ -26,6 +26,9 @@ const ALLOWED = [
   { method: 'DELETE', path: /^\/api\/snapshots\/([^/]+)\/?$/i, scope: 'snapshot' },
   { method: 'GET', path: /^\/api\/snapshots\/([^/]+)\/check-external\/?$/i, scope: 'snapshot' },
   { method: 'POST', path: /^\/api\/snapshots\/([^/]+)\/rollback\/?$/i, scope: 'snapshot' },
+  // These two also need the key's permission to create databases, which their handlers check
+  { method: 'POST', path: /^\/api\/created-groups\/?$/i },
+  { method: 'DELETE', path: /^\/api\/created-groups\/([^/]+)\/?$/i, scope: 'group' },
 ];
 
 /** What a request asks for: null if keys may never make it, else { scope, id }. */

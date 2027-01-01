@@ -83,6 +83,8 @@ const HistoryView = () => {
         return KeyRound;
       case 'trim_history':
         return Scissors;
+      case 'create_databases':
+      case 'delete_databases':
       case 'migrate_config_to_profiles':
         return Database;
       default:
@@ -98,6 +100,7 @@ const HistoryView = () => {
         return 'text-blue-600 bg-blue-100 dark:bg-blue-900';
       case 'restore_snapshot_failed':
       case 'delete_access_key':
+      case 'delete_databases':
       case 'delete_group':
         return 'text-red-600 bg-red-100 dark:bg-red-900';
       case 'create_snapshots':
@@ -160,6 +163,10 @@ const HistoryView = () => {
         return `Created access key "${getProperty('accessKeyName')}"`;
       case 'delete_access_key':
         return `Revoked access key "${getProperty('accessKeyName')}"`;
+      case 'create_databases':
+        return `Created databases ${(getProperty('databases') || []).join(', ')} as group "${getGroupName()}"`;
+      case 'delete_databases':
+        return `Deleted databases ${(getProperty('databases') || []).join(', ')} with group "${getGroupName()}"`;
       case 'delete_snapshot':
         return `Deleted snapshot "${getProperty('snapshotName') || getProperty('displayName')}" from group "${getGroupName()}"`;
       case 'trim_history':

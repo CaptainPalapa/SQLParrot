@@ -7,8 +7,9 @@
  * @param {Array<string>} options.databases Ordinary databases that exist
  * @param {Array<{match: RegExp, error: Error}>} options.failures Queries that should fail
  * @param {Array<Object>} options.unusable Rows for the "is every database usable" check
+ * @param {Object<string, string>} options.createDates Creation dates that differ from the usual one
  */
-function createFakeSqlServer({ snapshots = [], databases = [], failures = [], unusable = [] } = {}) {
+function createFakeSqlServer({ snapshots = [], databases = [], failures = [], unusable = [], createDates = {} } = {}) {
   const log = [];
   const query = jest.fn(async (text) => {
     log.push(text);
@@ -21,6 +22,12 @@ function createFakeSqlServer({ snapshots = [], databases = [], failures = [], un
     if (/^SELECT name FROM sys\.databases$/.test(text)) {
       return { recordset: [...databases, ...snapshots.map((s) => s.name)].map((name) => ({ name })) };
     }
+    if (/AS create_date/.test(text)) {
+      const names = [...text.split('name IN')[1].matchAll(/N'([^']+)'/g)].map((m) => m[1]);
+      return { recordset: names.map((name) => ({ name, create_date: createDates[name] ?? '2026-01-01T00:00:00' })) };
+    }
+    const login = /SUSER_ID\(N'([^']+)'\) AS id/.exec(text);
+    if (login) return { recordset: [{ id: login[1] === 'nobody' ? null : 1 }] };
     if (/FROM sys\.master_files/.test(text)) {
       return { recordset: [{ name: 'data', physical_name: '/data/file.mdf' }] };
     }

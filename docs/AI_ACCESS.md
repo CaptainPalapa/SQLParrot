@@ -17,12 +17,23 @@ Only choose groups of test databases. A restore throws away everything since the
 | Can | Cannot |
 |---|---|
 | List its groups and their databases | See or touch any other group |
-| Check whether a group is ready, busy or failed | Create, change or delete groups |
+| Check whether a group is ready, busy or failed | Change or delete those groups |
 | Take, list, restore and remove snapshots | Change connections, settings, passwords or keys |
 
 These limits only hold if the agent has no other way in. Do not give it the SQL Server login, and keep it away from SQL Parrot's `data` folder and `.env` file, which contain that login.
 
 A key works with the SQL Server its group was created on, whichever connection is active on screen. Every action is recorded in the history with the key's name.
+
+### Letting it create its own databases
+
+Off unless you tick **Also let it create its own test databases** when you make the key. It applies to the connection that is active at that moment. The key can then also:
+
+- create empty databases, up to 20 at a time. Each set becomes a group that only this key gets access to;
+- delete those databases, and no others. SQL Parrot checks each one's creation date, so a database that later takes the same name is left alone.
+
+SQL Parrot creates empty databases and does not run scripts in them. Give the key the name of the **SQL Server login** your tests connect with, and that login becomes owner of each database the key creates, so it can build the tables. Use a login with no rights to your real databases.
+
+SQL Parrot's own login needs the right to create databases, which snapshots need too. If you revoke the key or delete the group on screen, the databases stay on the server and are yours to remove.
 
 ## MCP
 
@@ -42,10 +53,12 @@ Any other client that supports MCP over HTTP needs the same address and header.
 | `take_snapshot` | Take a snapshot of every database in the group |
 | `rollback` | Put every database back (default: the newest snapshot) |
 | `delete_snapshot` | Remove a snapshot and leave the databases alone |
+| `create_databases` | Create empty databases as a new group. Only for a key that may. |
+| `delete_databases` | Delete a group this key created, with its databases and snapshots |
 
 A tool answers when the work is finished, and reports progress every 10 seconds to clients that ask for it. If the client gives up first, the work carries on; check `group_status` before doing anything else.
 
-`rollback` and `delete_snapshot` are marked as destructive, so many clients ask a person before each one. Allow them in the client if the agent should work alone.
+`rollback`, `delete_snapshot` and `delete_databases` are marked as destructive, so many clients ask a person before each one. Allow them in the client if the agent should work alone.
 
 ## Command line
 
@@ -69,6 +82,8 @@ node cli/sqlparrot.js rollback "My tests"
 | `snapshot <group> [name]` | Take a snapshot of every database in the group |
 | `rollback <group> [snapshot]` | Put every database back (default: the newest snapshot) |
 | `delete <group> <snapshot>` | Remove a snapshot and leave the databases alone |
+| `create <group> <database...>` | Create empty databases as a new group. Only for a key that may. |
+| `drop <group>` | Delete a group this key created, with its databases and snapshots |
 
 Add `--json` for output a program can read. Every command waits until the work is finished.
 
@@ -92,6 +107,8 @@ Send the key with every request: `Authorization: Bearer sqlp_...`
 | `POST /api/groups/:groupId/snapshots` | Take a snapshot. Body: `{"snapshotName": "clean data"}` |
 | `POST /api/snapshots/:snapshotId/rollback` | Restore |
 | `DELETE /api/snapshots/:snapshotId` | Remove a snapshot |
+| `POST /api/created-groups` | Create databases as a new group. Body: `{"name": "My tests", "databases": ["test_a"]}` |
+| `DELETE /api/created-groups/:groupId` | Delete a group this key created, with its databases and snapshots |
 
 A request is answered only when the work is finished, so give it a long timeout. Anything other than HTTP 200 is a failure, with the reason in `error` or `messages.error`. On a failed restore, check `databasesChanged`:
 

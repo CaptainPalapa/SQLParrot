@@ -16,6 +16,10 @@ Commands
   rollback <group> [snapshot]   Put every database back to a snapshot (default: the newest)
   delete <group> <snapshot>     Remove a snapshot and keep the databases as they are
 
+Only for a key that may create databases
+  create <group> <database...>  Create empty databases, as a new group
+  drop <group>                  Delete a group this key created, with its databases
+
 <group> and <snapshot> can be a name or an id.
 
 A rollback throws away everything since the snapshot, disconnects anyone using the
@@ -149,7 +153,7 @@ async function run(argv, env) {
   if (options.help) return { data: null, text: HELP };
   if (!command) throw new CliError(HELP, EXIT.usage);
 
-  const expected = { groups: [0, 0], status: [1, 1], list: [1, 1], snapshot: [1, 2], rollback: [1, 2], delete: [2, 2] }[command];
+  const expected = { groups: [0, 0], status: [1, 1], list: [1, 1], snapshot: [1, 2], rollback: [1, 2], delete: [2, 2], create: [2, Infinity], drop: [1, 1] }[command];
   if (!expected) throw new CliError(`Unknown command "${command}". Try --help.`, EXIT.usage);
   if (params.length < expected[0] || params.length > expected[1]) {
     throw new CliError(`Wrong number of arguments for "${command}". Put names with spaces in quotes. Try --help.`, EXIT.usage);
@@ -161,6 +165,13 @@ async function run(argv, env) {
   const connection = { url: env.SQLPARROT_URL || 'http://localhost:3000', key: env.SQLPARROT_KEY };
   const api = (method, route, body) => call(method, route, body, connection);
 
+  if (command === 'create') {
+    const [name, ...databases] = params;
+    const { data } = await api('POST', '/api/created-groups', { name, databases });
+    const access = data.databaseLogin ? ` SQL Server login "${data.databaseLogin}" can use them.` : '';
+    return { data, text: `Created ${databases.join(', ')} as group "${data.group.name}".${access}` };
+  }
+
   const { groups } = (await api('GET', '/api/groups')).data;
   if (command === 'groups') {
     return {
@@ -170,6 +181,10 @@ async function run(argv, env) {
   }
 
   const group = pick(groups, params[0], (g) => g.name, 'group');
+  if (command === 'drop') {
+    const { data } = await api('DELETE', `/api/created-groups/${encodeURIComponent(group.id)}`);
+    return { data, text: `Deleted group "${group.name}" and its databases: ${data.deleted.join(', ')}.` };
+  }
   const groupRoute = `/api/groups/${encodeURIComponent(group.id)}/snapshots`;
 
   if (command === 'status') {
